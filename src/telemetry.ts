@@ -4,20 +4,15 @@ import type { WebhookOptions } from "chat";
 
 import { NAME } from "./constants";
 
-const TRACER_SCOPE = "@photon-ai/chat-adapter";
+const tracer = () => trace.getTracer("@photon-ai/chat-adapter");
 
 export function traceInbound(
-  enabled: boolean,
-  spaceId: string | undefined,
-  messageId: string | undefined,
+  spaceId: string,
+  messageId: string,
   options: WebhookOptions | undefined,
   run: (options?: WebhookOptions) => Promise<void> | void
 ): void {
-  if (!enabled) {
-    run(options);
-    return;
-  }
-  trace.getTracer(TRACER_SCOPE).startActiveSpan(
+  tracer().startActiveSpan(
     "photon.message process",
     {
       kind: SpanKind.CONSUMER,
@@ -25,54 +20,42 @@ export function traceInbound(
         "messaging.system": NAME,
         "messaging.operation.type": "process",
         "messaging.operation.name": "process",
-        ...(spaceId
-          ? {
-              "messaging.destination.name": spaceId,
-              "gen_ai.conversation.id": spaceId,
-            }
-          : {}),
-        ...(messageId ? { "messaging.message.id": messageId } : {}),
+        "messaging.destination.name": spaceId,
+        "gen_ai.conversation.id": spaceId,
+        "messaging.message.id": messageId,
       },
     },
     (span) => {
-      const state: { finalized?: Promise<void> } = {};
-      const waitUntil = options?.waitUntil;
-      const tracedOptions = waitUntil
+      let settled = Promise.resolve();
+      const tracedOptions = options?.waitUntil
         ? {
             ...options,
-            waitUntil: (task: Promise<unknown>) => {
-              waitUntil(awaitWithFinalizer(task, state));
-            },
+            waitUntil: (task: Promise<unknown>) =>
+              options.waitUntil?.(task.finally(() => settled)),
           }
         : options;
 
-      let result: Promise<void> | void;
       try {
-        result = run(tracedOptions);
+        const result = run(tracedOptions);
+        if (!result) {
+          span.end();
+          return;
+        }
+        settled = finishInbound(span, result);
       } catch (error) {
         recordSpanError(span, error);
         span.end();
         throw error;
       }
-
-      if (!result) {
-        span.end();
-        return;
-      }
-      state.finalized = settleInbound(span, result);
     }
   );
 }
 
 export function traceOutbound<T extends { id: string }>(
-  enabled: boolean,
-  spaceId: string | undefined,
+  spaceId: string,
   run: () => Promise<T>
 ): Promise<T> {
-  if (!enabled) {
-    return run();
-  }
-  return trace.getTracer(TRACER_SCOPE).startActiveSpan(
+  return tracer().startActiveSpan(
     "photon.message send",
     {
       kind: SpanKind.PRODUCER,
@@ -80,7 +63,7 @@ export function traceOutbound<T extends { id: string }>(
         "messaging.system": NAME,
         "messaging.operation.type": "send",
         "messaging.operation.name": "send",
-        ...(spaceId ? { "messaging.destination.name": spaceId } : {}),
+        "messaging.destination.name": spaceId,
       },
     },
     async (span) => {
@@ -100,9 +83,9 @@ export function traceOutbound<T extends { id: string }>(
   );
 }
 
-async function settleInbound(span: Span, result: Promise<void>): Promise<void> {
+async function finishInbound(span: Span, task: Promise<void>): Promise<void> {
   try {
-    await result;
+    await task;
   } catch (error) {
     recordSpanError(span, error);
   } finally {
@@ -110,22 +93,12 @@ async function settleInbound(span: Span, result: Promise<void>): Promise<void> {
   }
 }
 
-async function awaitWithFinalizer(
-  task: Promise<unknown>,
-  state: { finalized?: Promise<void> }
-): Promise<unknown> {
-  try {
-    return await task;
-  } finally {
-    await state.finalized;
-  }
-}
-
 function recordSpanError(span: Span, error: unknown): void {
   if (error instanceof Error) {
     span.recordException(error);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
-    return;
   }
-  span.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
+  span.setStatus({
+    code: SpanStatusCode.ERROR,
+    message: error instanceof Error ? error.message : String(error),
+  });
 }

@@ -23,7 +23,6 @@ import {
 
 import { PhotonClient } from "./client";
 import { NAME } from "./constants";
-import type { ContentParts } from "./content";
 import { readContent, toTextContent } from "./content";
 import { listenForEvents } from "./gateway";
 import {
@@ -55,7 +54,6 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   private chat: ChatInstance | null = null;
   private readonly client: PhotonClient;
   private logger?: Logger;
-  private readonly telemetry: boolean;
   private readonly webhookKey?: Buffer;
 
   constructor(config: PhotonAdapterConfig = {}) {
@@ -87,7 +85,6 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     });
     this.userName = config.userName ?? "";
     this.logger = config.logger;
-    this.telemetry = config.telemetry ?? true;
     this.agentUserId = config.agentUserId ?? process.env.PHOTON_AGENT_USER_ID;
   }
 
@@ -448,75 +445,60 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       return;
     }
     const { content, parentMessageId } = raw;
-    const isParentAction =
-      Boolean(parentMessageId) &&
-      (content.type === "reaction" ||
-        content.type === "message.update" ||
-        content.type === "message.delete");
-    const parts = isParentAction ? undefined : readContent(content);
-    if (!(isParentAction || parts?.text || parts?.attachmentIds.length)) {
+    if (parentMessageId && content.type === "reaction") {
+      this.chat?.processReaction(
+        {
+          adapter: this,
+          added: true,
+          emoji: defaultEmojiResolver.fromGChat(content.reaction as string),
+          rawEmoji: content.reaction as string,
+          messageId: parentMessageId,
+          threadId,
+          user: toAuthor(raw),
+          raw,
+        },
+        options
+      );
       return;
     }
-    traceInbound(
-      this.telemetry,
-      raw.space.id,
-      raw.id,
-      options,
-      (tracedOptions) => {
-        if (parentMessageId && content.type === "reaction") {
-          return this.chat?.processReaction(
-            {
-              adapter: this,
-              added: true,
-              emoji: defaultEmojiResolver.fromGChat(content.reaction as string),
-              rawEmoji: content.reaction as string,
-              messageId: parentMessageId,
-              threadId,
-              user: toAuthor(raw),
-              raw,
-            },
-            tracedOptions
-          );
-        }
-        if (parentMessageId && content.type === "message.update") {
-          const updated = content.content as PhotonContent;
-          return this.chat?.processMessageUpdated(
-            {
-              adapter: this,
-              threadId,
-              message: async () => {
-                const message = await toChatMessage(
-                  this.client,
-                  { ...raw, id: parentMessageId, content: updated },
-                  threadId,
-                  readContent(updated)
-                );
-                message.metadata.edited = true;
-                message.metadata.editedAt = message.metadata.dateSent;
-                return message;
-              },
-            },
-            tracedOptions
-          );
-        }
-        if (parentMessageId && content.type === "message.delete") {
-          const routed = this.routeDelete(
-            raw,
-            parentMessageId,
-            threadId,
-            tracedOptions
-          );
-          tracedOptions?.waitUntil?.(routed);
-          return routed;
-        }
-        return this.chat?.processMessage(
-          this,
+    if (parentMessageId && content.type === "message.update") {
+      const updated = content.content as PhotonContent;
+      this.chat?.processMessageUpdated(
+        {
+          adapter: this,
           threadId,
-          () =>
-            toChatMessage(this.client, raw, threadId, parts as ContentParts),
-          tracedOptions
-        );
-      }
+          message: async () => {
+            const message = await toChatMessage(
+              this.client,
+              { ...raw, id: parentMessageId, content: updated },
+              threadId,
+              readContent(updated)
+            );
+            message.metadata.edited = true;
+            message.metadata.editedAt = message.metadata.dateSent;
+            return message;
+          },
+        },
+        options
+      );
+      return;
+    }
+    if (parentMessageId && content.type === "message.delete") {
+      const routed = this.routeDelete(raw, parentMessageId, threadId, options);
+      options?.waitUntil?.(routed);
+      return;
+    }
+    const parts = readContent(content);
+    if (!(parts.text || parts.attachmentIds.length)) {
+      return;
+    }
+    traceInbound(raw.space.id, raw.id, options, (tracedOptions) =>
+      this.chat?.processMessage(
+        this,
+        threadId,
+        () => toChatMessage(this.client, raw, threadId, parts),
+        tracedOptions
+      )
     );
   }
 
@@ -592,14 +574,15 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     parentMessageId?: string
   ): Promise<RawMessage<PhotonMessage>> {
     const { spaceId, agentUserId } = this.decodeThreadId(threadId);
-    return traceOutbound(this.telemetry, spaceId, async () => {
+    const post = async (): Promise<RawMessage<PhotonMessage>> => {
       const response = await this.client.request("POST", "/messages", feature, {
         json: { spaceId, senderId: agentUserId, content, parentMessageId },
         idempotent: true,
       });
       const raw = (await response.json()) as PhotonMessage;
       return { id: raw.id, threadId, raw };
-    });
+    };
+    return parentMessageId ? post() : traceOutbound(spaceId, post);
   }
 }
 
