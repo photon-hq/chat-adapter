@@ -107,6 +107,7 @@ Overlapping listeners are fine: Chat SDK drops a message it has already handled.
 | `PHOTON_WEBHOOK_SECRET` | `webhookSecret` | The webhook destination's signing secret. Required to receive messages by webhook. |
 | `PHOTON_AGENT_USER_ID` | `agentUserId` | The Agent User (`pho_usr_...`) that `openDM` starts conversations from. Required for `openDM`. |
 | `PHOTON_API_URL` | `baseUrl` | API origin. Defaults to `https://api.photon.codes`. |
+| — | `telemetry` | Emit OpenTelemetry `messaging.*` and `gen_ai.conversation.id` spans when a `TracerProvider` is registered. Defaults to `true`. |
 
 Options passed to `createPhotonAdapter` take precedence over the environment.
 

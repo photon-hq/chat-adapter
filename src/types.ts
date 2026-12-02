@@ -10,6 +10,8 @@ export interface PhotonAdapterConfig {
   logger?: Logger;
   /** Photon project ID. Defaults to `PHOTON_PROJECT_ID`. */
   projectId?: string;
+  /** Emit OpenTelemetry `messaging.*` and `gen_ai.conversation.id` spans when a TracerProvider is registered. Defaults to `true`. */
+  telemetry?: boolean;
   /** Bot name matched for @-mentions in group Spaces. Defaults to the Chat instance's `userName`. */
   userName?: string;
   /** Webhook destination signing secret (`whsec_...`). Defaults to `PHOTON_WEBHOOK_SECRET`. */
