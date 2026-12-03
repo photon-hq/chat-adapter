@@ -3,12 +3,12 @@ import { SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import type { WebhookOptions } from "chat";
 
 import { NAME } from "./constants";
+import type { PhotonMessage } from "./types";
 
 const tracer = () => trace.getTracer("@photon-ai/chat-adapter");
 
 export function traceInbound(
-  spaceId: string,
-  messageId: string,
+  raw: PhotonMessage,
   options: WebhookOptions | undefined,
   run: (options?: WebhookOptions) => Promise<void> | void
 ): void {
@@ -20,9 +20,12 @@ export function traceInbound(
         "messaging.system": NAME,
         "messaging.operation.type": "process",
         "messaging.operation.name": "process",
-        "messaging.destination.name": spaceId,
-        "gen_ai.conversation.id": spaceId,
-        "messaging.message.id": messageId,
+        "messaging.destination.name": raw.space.id,
+        "gen_ai.conversation.id": raw.space.id,
+        "messaging.message.id": raw.id,
+        ...(raw.sentBy?.kind === "contact" && raw.sentBy.id
+          ? { "user.id": raw.sentBy.id }
+          : {}),
       },
     },
     (span) => {

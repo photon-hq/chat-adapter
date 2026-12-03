@@ -492,7 +492,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     if (!(parts.text || parts.attachmentIds.length)) {
       return;
     }
-    traceInbound(raw.space.id, raw.id, options, (tracedOptions) =>
+    traceInbound(raw, options, (tracedOptions) =>
       this.chat?.processMessage(
         this,
         threadId,

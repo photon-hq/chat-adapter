@@ -160,6 +160,7 @@ describe("OpenTelemetry instrumentation", () => {
         "messaging.destination.name": SPACE,
         "gen_ai.conversation.id": SPACE,
         "messaging.message.id": INBOUND_ID,
+        "user.id": PEER,
       },
     ]);
     expect([
@@ -308,6 +309,24 @@ describe("OpenTelemetry instrumentation", () => {
     );
 
     expect(exporter.getFinishedSpans()).toStrictEqual([]);
+  });
+
+  it("omits user.id when inbound sender is not a contact with an id", async () => {
+    const { chat } = createBot();
+    await chat.initialize();
+
+    await deliver(chat, {
+      id: "pho_msg_agent",
+      sentBy: { id: PEER, kind: "agent", platform: "sms" },
+    });
+    await deliver(chat, {
+      id: "pho_msg_empty",
+      sentBy: { id: "", kind: "contact", platform: "sms" },
+    });
+
+    expect(
+      exporter.getFinishedSpans().map((s) => s.attributes["user.id"])
+    ).toStrictEqual([undefined, undefined]);
   });
 
   it("is a pure no-op when no global TracerProvider is registered", async () => {
