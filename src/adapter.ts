@@ -31,6 +31,7 @@ import {
   toAuthor,
   toChatMessage,
 } from "./message";
+import { traceInbound, traceOutbound } from "./telemetry";
 import type {
   PhotonAdapterConfig,
   PhotonContent,
@@ -491,11 +492,13 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     if (!(parts.text || parts.attachmentIds.length)) {
       return;
     }
-    this.chat?.processMessage(
-      this,
-      threadId,
-      () => toChatMessage(this.client, raw, threadId, parts),
-      options
+    traceInbound(raw, options, (tracedOptions) =>
+      this.chat?.processMessage(
+        this,
+        threadId,
+        () => toChatMessage(this.client, raw, threadId, parts),
+        tracedOptions
+      )
     );
   }
 
@@ -571,12 +574,15 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     parentMessageId?: string
   ): Promise<RawMessage<PhotonMessage>> {
     const { spaceId, agentUserId } = this.decodeThreadId(threadId);
-    const response = await this.client.request("POST", "/messages", feature, {
-      json: { spaceId, senderId: agentUserId, content, parentMessageId },
-      idempotent: true,
-    });
-    const raw = (await response.json()) as PhotonMessage;
-    return { id: raw.id, threadId, raw };
+    const post = async (): Promise<RawMessage<PhotonMessage>> => {
+      const response = await this.client.request("POST", "/messages", feature, {
+        json: { spaceId, senderId: agentUserId, content, parentMessageId },
+        idempotent: true,
+      });
+      const raw = (await response.json()) as PhotonMessage;
+      return { id: raw.id, threadId, raw };
+    };
+    return parentMessageId ? post() : traceOutbound(spaceId, post);
   }
 }
 

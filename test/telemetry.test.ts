@@ -1,0 +1,350 @@
+import { createHmac } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
+import { Chat } from "chat";
+import { Server } from "socket.io";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { PhotonMessage } from "../src/index";
+import { createPhotonAdapter } from "../src/index";
+
+const PROJECT = "pho_prj_1";
+const SPACE = "pho_spc_1";
+const AGENT = "pho_usr_1";
+const PEER = "pho_usr_2";
+const INBOUND_ID = "pho_msg_1";
+const OUTBOUND_ID = "pho_msg_9";
+const THREAD = `photon:${SPACE}:${AGENT}:direct`;
+const KEY = Buffer.alloc(32, 9);
+
+const inboundEvent = (overrides: Partial<PhotonMessage> = {}) => ({
+  id: `pho_evt_${overrides.id ?? INBOUND_ID}`,
+  type: "message.received",
+  data: {
+    object: {
+      id: INBOUND_ID,
+      platform: "sms",
+      status: "received",
+      space: { id: SPACE, kind: "direct", platform: "sms", participantIds: [] },
+      sentBy: { id: PEER, kind: "contact", platform: "sms" },
+      receivedBy: { id: AGENT, kind: "agent", platform: "sms" },
+      content: { type: "text", format: "plain", text: "ping" },
+      createdAt: "2026-11-04T10:00:01.000Z",
+      timestamps: {},
+      ...overrides,
+    },
+  },
+});
+
+function signedWebhook(overrides?: Partial<PhotonMessage>) {
+  const event = inboundEvent(overrides);
+  const body = JSON.stringify(event);
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const sig = createHmac("sha256", KEY)
+    .update(`${event.id}.${timestamp}.${body}`)
+    .digest("base64");
+  return new Request("https://bot.example/webhook", {
+    method: "POST",
+    body,
+    headers: {
+      "webhook-id": event.id,
+      "webhook-timestamp": timestamp,
+      "webhook-signature": `v1,${sig}`,
+    },
+  });
+}
+
+function createBot(baseUrl?: string) {
+  const adapter = createPhotonAdapter({
+    projectId: PROJECT,
+    apiKey: "pho_sk_test",
+    webhookSecret: `whsec_${KEY.toString("base64")}`,
+    baseUrl,
+  });
+  const chat = new Chat({
+    userName: "photon",
+    adapters: { photon: adapter },
+    state: createMemoryState(),
+    logger: "silent",
+  });
+  return { adapter, chat };
+}
+
+async function deliver(chat: Chat, overrides?: Partial<PhotonMessage>) {
+  const tasks: Promise<unknown>[] = [];
+  const response = await chat.webhooks.photon(signedWebhook(overrides), {
+    waitUntil: (task) => tasks.push(task),
+  });
+  await Promise.all(tasks);
+  return response;
+}
+
+describe("OpenTelemetry instrumentation", () => {
+  let exporter: InMemorySpanExporter;
+  let provider: BasicTracerProvider;
+
+  beforeEach(() => {
+    exporter = new InMemorySpanExporter();
+    provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    context.setGlobalContextManager(
+      new AsyncLocalStorageContextManager().enable()
+    );
+    trace.setGlobalTracerProvider(provider);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json(
+            { id: OUTBOUND_ID, content: { type: "text", text: "pong" } },
+            { status: 202 }
+          )
+        )
+      )
+    );
+  });
+
+  afterEach(async () => {
+    await provider.shutdown();
+    trace.disable();
+    context.disable();
+    vi.unstubAllGlobals();
+  });
+
+  it("correlates inbound webhook turns, child AI spans, and outbound replies with zero photon.* attributes", async () => {
+    const { chat } = createBot();
+    chat.onDirectMessage(async (thread) => {
+      await trace
+        .getTracer("ai")
+        .startActiveSpan("ai.streamText", async (s) => {
+          await Promise.resolve();
+          s.end();
+        });
+      await thread.post("pong");
+    });
+
+    await deliver(chat);
+
+    const spans = exporter.getFinishedSpans();
+    const [aiSpan, sendSpan, processSpan] = spans;
+    const { traceId, spanId } = processSpan?.spanContext() ?? {};
+
+    expect([
+      aiSpan?.spanContext().traceId,
+      sendSpan?.spanContext().traceId,
+      aiSpan?.parentSpanContext?.spanId,
+      sendSpan?.parentSpanContext?.spanId,
+    ]).toStrictEqual([traceId, traceId, spanId, spanId]);
+    expect([
+      processSpan?.instrumentationScope.name,
+      processSpan?.kind,
+      processSpan?.attributes,
+    ]).toStrictEqual([
+      "@photon-ai/chat-adapter",
+      SpanKind.CONSUMER,
+      {
+        "messaging.system": "photon",
+        "messaging.operation.type": "process",
+        "messaging.operation.name": "process",
+        "messaging.destination.name": SPACE,
+        "gen_ai.conversation.id": SPACE,
+        "messaging.message.id": INBOUND_ID,
+        "user.id": PEER,
+      },
+    ]);
+    expect([
+      sendSpan?.instrumentationScope.name,
+      sendSpan?.kind,
+      sendSpan?.attributes,
+    ]).toStrictEqual([
+      "@photon-ai/chat-adapter",
+      SpanKind.PRODUCER,
+      {
+        "messaging.system": "photon",
+        "messaging.operation.type": "send",
+        "messaging.operation.name": "send",
+        "messaging.destination.name": SPACE,
+        "messaging.message.id": OUTBOUND_ID,
+      },
+    ]);
+    expect(
+      spans.flatMap((s) =>
+        Object.keys(s.attributes).filter((k) => k.startsWith("photon."))
+      )
+    ).toStrictEqual([]);
+  });
+
+  it("ends the inbound span after async handler work even without options.waitUntil", async () => {
+    const { chat } = createBot();
+    const controller = new AbortController();
+    let entered = false;
+    chat.onDirectMessage(async (thread) => {
+      entered = true;
+      await once(controller.signal, "abort");
+      await thread.post("delayed");
+    });
+
+    await chat.webhooks.photon(signedWebhook());
+    await vi.waitFor(() => expect(entered).toBeTruthy());
+    expect(exporter.getFinishedSpans()).toStrictEqual([]);
+
+    controller.abort();
+    await vi.waitFor(() =>
+      expect(exporter.getFinishedSpans().map((s) => s.name)).toStrictEqual([
+        "photon.message send",
+        "photon.message process",
+      ])
+    );
+  });
+
+  it("correlates websocket gateway turns and outbound replies under one trace", async () => {
+    const http = createServer();
+    const io = new Server(http, {
+      path: `/v1/projects/${PROJECT}/events/ws`,
+      addTrailingSlash: false,
+      transports: ["websocket"],
+    });
+    io.on("connection", (s) =>
+      s.on("subscribe", (_in, ack) => {
+        ack({ ok: true });
+        s.emit("delivery", inboundEvent(), { seq: 1 });
+      })
+    );
+    http.listen(0);
+    await once(http, "listening");
+
+    const { adapter, chat } = createBot(
+      `http://localhost:${(http.address() as AddressInfo).port}`
+    );
+    let replied = false;
+    chat.onDirectMessage(async (thread) => {
+      await thread.post("pong");
+      replied = true;
+    });
+    await chat.initialize();
+
+    const controller = new AbortController();
+    const tasks: Promise<unknown>[] = [];
+    try {
+      await adapter.startGatewayListener(
+        { waitUntil: (t) => tasks.push(t) },
+        Number.POSITIVE_INFINITY,
+        controller.signal
+      );
+      await vi.waitFor(() => expect(replied).toBeTruthy());
+      controller.abort();
+      await Promise.all(tasks);
+    } finally {
+      await io.close();
+    }
+
+    const [sendSpan, processSpan] = exporter.getFinishedSpans();
+    expect([
+      sendSpan?.spanContext().traceId,
+      sendSpan?.parentSpanContext?.spanId,
+      sendSpan?.attributes["messaging.message.id"],
+    ]).toStrictEqual([
+      processSpan?.spanContext().traceId,
+      processSpan?.spanContext().spanId,
+      OUTBOUND_ID,
+    ]);
+  });
+
+  it("marks outbound and inbound spans with ERROR status on failure", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(Response.json({ detail: "down" }, { status: 503 }))
+    );
+
+    const { adapter, chat } = createBot();
+    await expect(adapter.postMessage(THREAD, "hello")).rejects.toThrow("503");
+    const [sendSpan] = exporter.getFinishedSpans();
+    expect([
+      sendSpan?.status.code,
+      sendSpan?.attributes["messaging.message.id"],
+    ]).toStrictEqual([SpanStatusCode.ERROR, undefined]);
+
+    exporter.reset();
+    chat.onDirectMessage(() => {
+      throw new Error("handler exploded");
+    });
+    await deliver(chat);
+
+    const [processSpan] = exporter.getFinishedSpans();
+    expect(processSpan?.status).toStrictEqual({
+      code: SpanStatusCode.ERROR,
+      message: "handler exploded",
+    });
+  });
+
+  it("emits zero spans for edits, deletes, and reactions in either direction", async () => {
+    const { adapter, chat } = createBot();
+    await chat.initialize();
+    await adapter.editMessage(THREAD, OUTBOUND_ID, "edited");
+    await adapter.deleteMessage(THREAD, OUTBOUND_ID);
+    await adapter.addReaction(THREAD, OUTBOUND_ID, "thumbs_up");
+
+    await Promise.all(
+      [
+        { type: "reaction", reaction: "👍" },
+        { type: "message.update", content: { type: "text", text: "fixed" } },
+        { type: "message.delete" },
+      ].map((content, index) =>
+        deliver(chat, {
+          id: `pho_msg_${index + 2}`,
+          parentMessageId: INBOUND_ID,
+          content,
+        })
+      )
+    );
+
+    expect(exporter.getFinishedSpans()).toStrictEqual([]);
+  });
+
+  it("omits user.id when inbound sender is not a contact with an id", async () => {
+    const { chat } = createBot();
+    await chat.initialize();
+
+    await deliver(chat, {
+      id: "pho_msg_agent",
+      sentBy: { id: PEER, kind: "agent", platform: "sms" },
+    });
+    await deliver(chat, {
+      id: "pho_msg_empty",
+      sentBy: { id: "", kind: "contact", platform: "sms" },
+    });
+
+    expect(
+      exporter.getFinishedSpans().map((s) => s.attributes["user.id"])
+    ).toStrictEqual([undefined, undefined]);
+  });
+
+  it("is a pure no-op when no global TracerProvider is registered", async () => {
+    trace.disable();
+    context.disable();
+
+    const { chat } = createBot();
+    let activeRecording = false;
+    chat.onDirectMessage(async (thread) => {
+      activeRecording = trace.getActiveSpan()?.isRecording() ?? false;
+      await thread.post("pong");
+    });
+
+    const response = await deliver(chat);
+    expect([
+      response.status,
+      activeRecording,
+      exporter.getFinishedSpans(),
+    ]).toStrictEqual([200, false, []]);
+  });
+});
