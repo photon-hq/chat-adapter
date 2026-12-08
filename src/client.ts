@@ -96,7 +96,7 @@ export class PhotonClient {
 }
 
 // The SDK wraps an object from a platform it does not know as { platform: "UNKNOWN", raw }.
-// shortcut: also unwraps user metadata shaped like the wrapper, drop when the SDK can return undecoded bodies.
+// shortcut: also unwraps user metadata that is exactly that shape, drop when the SDK can return undecoded bodies.
 function unwrap(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(unwrap);
@@ -105,7 +105,7 @@ function unwrap(value: unknown): unknown {
     return value;
   }
   const { platform, raw } = value as Record<string, unknown>;
-  return platform === "UNKNOWN" && raw
+  return platform === "UNKNOWN" && raw && Object.keys(value).length === 2
     ? unwrap(raw)
     : Object.fromEntries(
         Object.entries(value).map(([key, member]) => [key, unwrap(member)])
