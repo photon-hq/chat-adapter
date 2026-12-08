@@ -577,6 +577,7 @@ describe("fetchMessages", () => {
     const signal = JSON.parse(
       JSON.stringify(received).replaceAll('"imessage"', '"signal"')
     );
+    signal.metadata = { platform: "UNKNOWN", raw: { a: 1 }, note: "x" };
     fetchMock.mockResolvedValueOnce(json({ items: [signal] }));
 
     const page = await adapter.fetchMessages(THREAD);
