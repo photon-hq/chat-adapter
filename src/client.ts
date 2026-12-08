@@ -1,12 +1,11 @@
-import { randomUUID } from "node:crypto";
-
 import { AdapterError } from "@chat-adapter/shared";
+import { ApiError, Photon } from "@photon-ai/api";
+import type { Attachment } from "@photon-ai/api";
 import type { FileUpload } from "chat";
 import { NotImplementedError } from "chat";
 import { lookup } from "mime-types";
 
 import { API_VERSION, NAME } from "./constants";
-import type { PhotonAttachment } from "./types";
 
 export interface PhotonApiOptions {
   apiKey: string;
@@ -15,107 +14,100 @@ export interface PhotonApiOptions {
   projectId: string;
 }
 
-interface RequestOptions {
-  body?: Blob;
-  contentType?: string;
-  idempotent?: boolean;
-  json?: unknown;
-}
-
 /** Calls one project's Photon API, turning its errors into Chat SDK errors. */
 export class PhotonClient {
   readonly options: PhotonApiOptions;
+  private readonly photon: Photon;
 
   constructor(options: PhotonApiOptions) {
     this.options = options;
+    this.photon = new Photon({
+      baseUrl: options.baseUrl,
+      // Looked up per call, so a fetch patched in after construction (tracing, mocks) still applies.
+      fetch: (input, init) => fetch(input, init),
+      headers: {
+        authorization: `Bearer ${options.apiKey}`,
+        "Photon-Version": API_VERSION,
+      },
+      // One limit covers every call, and an attempt includes its upload or download.
+      timeoutMs: 120_000,
+    });
   }
 
-  async request(
-    method: string,
-    path: string,
+  /** Runs one SDK call on the project and returns the response as the API sent it. */
+  async call<T>(
     feature: string,
-    init: RequestOptions = {}
-  ): Promise<Response> {
-    const { apiKey, baseUrl, projectId } = this.options;
-    const headers = new Headers({
-      authorization: `Bearer ${apiKey}`,
-      "Photon-Version": API_VERSION,
-    });
-    if (init.json !== undefined) {
-      headers.set("content-type", "application/json");
+    run: (projects: Photon["projects"], id: string) => Promise<unknown>
+  ): Promise<T> {
+    try {
+      return unwrap(
+        await run(this.photon.projects, this.options.projectId)
+      ) as T;
+    } catch (error) {
+      if (!(error instanceof ApiError)) {
+        throw error;
+      }
+      const problem = (error.body ?? {}) as {
+        code?: string;
+        detail?: string;
+        title?: string;
+      };
+      const detail = problem.detail ?? problem.title ?? error.message;
+      if (
+        problem.code === "UNSUPPORTED_CONTENT" ||
+        problem.code === "OPERATION_UNAVAILABLE"
+      ) {
+        throw new NotImplementedError(`${feature}: ${detail}`, feature);
+      }
+      throw new AdapterError(
+        `${feature} failed with ${error.status}${problem.code ? ` ${problem.code}` : ""}: ${detail}`,
+        NAME,
+        problem.code
+      );
     }
-    if (init.contentType) {
-      headers.set("content-type", init.contentType);
-    }
-    if (init.idempotent) {
-      headers.set("idempotency-key", randomUUID());
-    }
-    const response = await fetch(`${baseUrl}/v1/projects/${projectId}${path}`, {
-      method,
-      headers,
-      body: init.json === undefined ? init.body : JSON.stringify(init.json),
-    });
-    if (response.ok) {
-      return response;
-    }
-
-    const problem = (await response.json().catch(() => ({}))) as {
-      code?: string;
-      detail?: string;
-      title?: string;
-    };
-    const detail = problem.detail ?? problem.title ?? response.statusText;
-    if (
-      problem.code === "UNSUPPORTED_CONTENT" ||
-      problem.code === "OPERATION_UNAVAILABLE"
-    ) {
-      throw new NotImplementedError(`${feature}: ${detail}`, feature);
-    }
-    throw new AdapterError(
-      `${feature} failed with ${response.status}${problem.code ? ` ${problem.code}` : ""}: ${detail}`,
-      NAME,
-      problem.code
-    );
   }
 
-  /** Uploads a file as the two-part multipart/related body Photon expects and returns its attachment ID. */
+  /** Uploads a file and returns its attachment ID. */
   async upload(file: FileUpload): Promise<string> {
-    const bytes = new Uint8Array(
-      file.data instanceof Blob ? await file.data.arrayBuffer() : file.data
-    );
-    const contentType = (
+    const type = (
       file.mimeType ||
       lookup(file.filename) ||
       "application/octet-stream"
     )
       .split(";")[0]
-      ?.trim() as string;
-    const boundary = `photon-${randomUUID()}`;
-    const metadata = JSON.stringify({
-      contentType,
-      sizeBytes: bytes.byteLength,
-      filename: file.filename,
-    });
-    const body = new Blob([
-      `--${boundary}\r\nContent-Type: application/json\r\n\r\n${metadata}\r\n`,
-      `--${boundary}\r\nContent-Type: ${contentType}\r\n\r\n`,
-      bytes,
-      `\r\n--${boundary}--\r\n`,
-    ]);
-    const response = await this.request("POST", "/attachments", "postMessage", {
-      body,
-      contentType: `multipart/related; boundary=${boundary}`,
-      idempotent: true,
-    });
-    return ((await response.json()) as PhotonAttachment).id;
+      ?.trim();
+    const attachment = await this.call<Attachment>(
+      "postMessage",
+      (projects, id) =>
+        projects.uploadAttachment({
+          path: { id },
+          body: new File([file.data as BlobPart], file.filename, { type }),
+        })
+    );
+    return attachment.id;
   }
 
   async download(attachmentId: string): Promise<Buffer> {
-    const response = await this.request(
-      "GET",
-      `/attachments/${attachmentId}/content`,
-      "fetchAttachment"
+    const content = await this.call<Blob>("fetchAttachment", (projects, id) =>
+      projects.downloadAttachment({ path: { id, attachmentId } })
     );
-    return Buffer.from(await response.arrayBuffer());
+    return Buffer.from(await content.arrayBuffer());
   }
+}
+
+// The SDK wraps an object from a platform it does not know as { platform: "UNKNOWN", raw }.
+// shortcut: also unwraps user metadata that is exactly that shape, drop when the SDK can return undecoded bodies.
+function unwrap(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(unwrap);
+  }
+  if (typeof value !== "object" || value === null || value instanceof Blob) {
+    return value;
+  }
+  const { platform, raw } = value as Record<string, unknown>;
+  return platform === "UNKNOWN" && raw && Object.keys(value).length === 2
+    ? unwrap(raw)
+    : Object.fromEntries(
+        Object.entries(value).map(([key, member]) => [key, unwrap(member)])
+      );
 }

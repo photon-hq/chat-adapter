@@ -172,6 +172,9 @@ importers:
       '@opentelemetry/api':
         specifier: ^1.0.0
         version: 1.9.1
+      '@photon-ai/api':
+        specifier: ^0.10.0
+        version: 0.10.0
       mime-types:
         specifier: ^3.0.2
         version: 3.0.2
@@ -713,6 +716,10 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [win32]
+
+  '@photon-ai/api@0.10.0':
+    resolution: {integrity: sha512-wJu0Cdj752GXUtZMgGAB5Tbavdnx1aKABFzbVVr8MsXGidgq/ztwPHP4/MLs8OsEFFb0tqdJ8R0VH471hds71A==}
+    engines: {node: '>=22'}
 
   '@quansync/fs@1.1.0':
     resolution: {integrity: sha512-qAPG/t3HqML1TlN7sY/pTbEjzFVAKsMjNNMGheyDosro+kT4iw2KCUoHcVdmliwWjorm4elZbgNQyU2eD97eDg==}
@@ -1653,6 +1660,9 @@ packages:
   stackback@0.0.2:
     resolution: {integrity: sha512-1XMJE5fQo1jGH6Y/7ebnwPOBEkIEnT4QF32d5R1+VXdXveM0IBMJt8zfaxX1P3QhVwrYe+576+jkANtSS2mBbw==}
 
+  standardwebhooks@1.4.2:
+    resolution: {integrity: sha512-o+vfJtMhDfyEYh9d8qdPcr4OWN7uhru7CARM+sGaGtvc4c8+Sc/tCCFIsixuZK+lGFexM1TRXY4rAKUe7QUHbA==}
+
   std-env@4.3.0:
     resolution: {integrity: sha512-OtU/EgQ1kIm5KwqQpBC6ZEMXrZRui11w8zgfTWp8cdO9B8OaPsbA8bTHO2P+HNo1VlUTGMVBwPhydu6poeXiag==}
 
@@ -2233,6 +2243,11 @@ snapshots:
 
   '@oxlint/binding-win32-x64-msvc@1.91.0':
     optional: true
+
+  '@photon-ai/api@0.10.0':
+    dependencies:
+      standardwebhooks: 1.4.2
+      zod: 4.6.7
 
   '@quansync/fs@1.1.0':
     dependencies:
@@ -3307,6 +3322,8 @@ snapshots:
   source-map-js@1.2.2: {}
 
   stackback@0.0.2: {}
+
+  standardwebhooks@1.4.2: {}
 
   std-env@4.3.0: {}
 
