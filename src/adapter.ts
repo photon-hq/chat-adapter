@@ -1,4 +1,5 @@
 import { extractFiles, ValidationError } from "@chat-adapter/shared";
+import type { SendContent } from "@photon-ai/api";
 import type {
   Adapter,
   AdapterPostableMessage,
@@ -41,7 +42,7 @@ import type {
   PhotonThreadId,
   PhotonUser,
 } from "./types";
-import { decodeWebhookSecret, verifyWebhookSignature } from "./webhook";
+import { verifyWebhookSignature } from "./webhook";
 
 const DEFAULT_BASE_URL = "https://api.photon.codes";
 const TRAILING_SLASHES = /\/+$/u;
@@ -54,7 +55,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   private chat: ChatInstance | null = null;
   private readonly client: PhotonClient;
   private logger?: Logger;
-  private readonly webhookKey?: Buffer;
+  private readonly webhookSecret?: string;
 
   constructor(config: PhotonAdapterConfig = {}) {
     const projectId = config.projectId ?? process.env.PHOTON_PROJECT_ID;
@@ -65,13 +66,23 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
         "projectId and apiKey are required (or set PHOTON_PROJECT_ID and PHOTON_API_KEY)"
       );
     }
-    const webhookSecret =
-      config.webhookSecret ?? process.env.PHOTON_WEBHOOK_SECRET;
-    this.webhookKey = webhookSecret
-      ? decodeWebhookSecret(webhookSecret)
-      : undefined;
-    if (webhookSecret && !this.webhookKey) {
-      throw new ValidationError(NAME, "webhookSecret must be a whsec_ secret");
+    this.webhookSecret = (
+      config.webhookSecret ?? process.env.PHOTON_WEBHOOK_SECRET
+    )?.trim();
+    if (this.webhookSecret) {
+      // Verifying nothing fails either way; only a malformed secret throws.
+      try {
+        verifyWebhookSignature(
+          new Uint8Array(),
+          new Headers(),
+          this.webhookSecret
+        );
+      } catch {
+        throw new ValidationError(
+          NAME,
+          "webhookSecret must be a whsec_ secret"
+        );
+      }
     }
 
     this.client = new PhotonClient({
@@ -133,7 +144,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     if (!this.chat) {
       return new Response("Chat instance not initialized", { status: 500 });
     }
-    if (!this.webhookKey) {
+    if (!this.webhookSecret) {
       return new Response(
         "Webhook secret not configured (set PHOTON_WEBHOOK_SECRET)",
         { status: 500 }
@@ -144,7 +155,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     const webhookId = verifyWebhookSignature(
       body,
       request.headers,
-      this.webhookKey
+      this.webhookSecret
     );
     if (!webhookId) {
       return new Response("Invalid webhook signature", { status: 401 });
@@ -304,22 +315,18 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
         "openDM needs agentUserId (or PHOTON_AGENT_USER_ID), the Agent User that starts the conversation"
       );
     }
-    const userResponse = await this.client.request(
-      "GET",
-      `/users/${userId}`,
-      "openDM"
-    );
-    const { platform } = (await userResponse.json()) as PhotonUser;
-    const spaceResponse = await this.client.request(
-      "POST",
-      "/spaces",
+    const { platform } = await this.client.call<PhotonUser>(
       "openDM",
-      {
-        json: { participantIds: [agentUserId, userId], platform },
-        idempotent: true,
-      }
+      (projects, id) => projects.getUser({ path: { id, userId } })
     );
-    const space = (await spaceResponse.json()) as PhotonSpace;
+    const space = await this.client.call<PhotonSpace>(
+      "openDM",
+      (projects, id) =>
+        projects.createOrGetSpace({
+          path: { id },
+          body: { participantIds: [agentUserId, userId], platform },
+        })
+    );
     return this.encodeThreadId({
       spaceId: space.id,
       agentUserId,
@@ -331,9 +338,12 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   async startTyping(threadId: string): Promise<void> {
     const { spaceId, agentUserId } = this.decodeThreadId(threadId);
     await this.client
-      .request("POST", `/spaces/${spaceId}/typing`, "startTyping", {
-        json: { senderId: agentUserId, typing: true },
-      })
+      .call("startTyping", (projects, id) =>
+        projects.setSpaceTyping({
+          path: { id, spaceId },
+          body: { senderId: agentUserId, typing: true },
+        })
+      )
       .catch((error: unknown) => {
         if (!(error instanceof NotImplementedError)) {
           throw error;
@@ -342,11 +352,8 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   }
 
   async markAsRead(_threadId: string, messageId: string): Promise<void> {
-    await this.client.request(
-      "POST",
-      `/messages/${messageId}/read`,
-      "markAsRead",
-      { idempotent: true }
+    await this.client.call("markAsRead", (projects, id) =>
+      projects.markMessageRead({ path: { id, messageId } })
     );
   }
 
@@ -356,24 +363,21 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   ): Promise<FetchResult<PhotonMessage>> {
     const { spaceId, agentUserId } = this.decodeThreadId(threadId);
     const forward = options.direction === "forward";
-    const query = new URLSearchParams({
-      spaceId,
-      perspectiveUserId: agentUserId,
-      pageSize: String(options.limit ?? 50),
-      order: forward ? "asc" : "desc",
-    });
-    if (options.cursor) {
-      query.set("pageToken", options.cursor);
-    }
-    const response = await this.client.request(
-      "GET",
-      `/messages?${query}`,
-      "fetchMessages"
-    );
-    const page = (await response.json()) as {
+    const page = await this.client.call<{
       items: PhotonMessage[];
       nextPageToken?: string;
-    };
+    }>("fetchMessages", (projects, id) =>
+      projects.listMessages({
+        path: { id },
+        query: {
+          spaceId,
+          perspectiveUserId: agentUserId,
+          pageSize: options.limit ?? 50,
+          order: forward ? "asc" : "desc",
+          pageToken: options.cursor || undefined,
+        },
+      })
+    );
 
     const items = forward ? page.items : page.items.toReversed();
     const messages = await Promise.all(
@@ -389,12 +393,10 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
 
   async fetchThread(threadId: string): Promise<ThreadInfo> {
     const { spaceId } = this.decodeThreadId(threadId);
-    const response = await this.client.request(
-      "GET",
-      `/spaces/${spaceId}`,
-      "fetchThread"
+    const space = await this.client.call<PhotonSpace>(
+      "fetchThread",
+      (projects, id) => projects.getSpace({ path: { id, spaceId } })
     );
-    const space = (await response.json()) as PhotonSpace;
     return {
       id: threadId,
       channelId: this.channelIdFromThreadId(threadId),
@@ -512,12 +514,11 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   ): Promise<void> {
     let deleted: PhotonMessage;
     try {
-      const response = await this.client.request(
-        "GET",
-        `/messages/${deletedId}`,
-        "handleWebhook"
+      deleted = await this.client.call<PhotonMessage>(
+        "handleWebhook",
+        (projects, id) =>
+          projects.getMessage({ path: { id, messageId: deletedId } })
       );
-      deleted = (await response.json()) as PhotonMessage;
     } catch (error) {
       this.logger?.error("Photon delete could not be routed", {
         messageId: raw.id,
@@ -569,17 +570,20 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
 
   private async send(
     threadId: string,
-    content: PhotonContent,
+    content: SendContent,
     feature: string,
     parentMessageId?: string
   ): Promise<RawMessage<PhotonMessage>> {
     const { spaceId, agentUserId } = this.decodeThreadId(threadId);
     const post = async (): Promise<RawMessage<PhotonMessage>> => {
-      const response = await this.client.request("POST", "/messages", feature, {
-        json: { spaceId, senderId: agentUserId, content, parentMessageId },
-        idempotent: true,
-      });
-      const raw = (await response.json()) as PhotonMessage;
+      const raw = await this.client.call<PhotonMessage>(
+        feature,
+        (projects, id) =>
+          projects.sendMessage({
+            path: { id },
+            body: { spaceId, senderId: agentUserId, content, parentMessageId },
+          })
+      );
       return { id: raw.id, threadId, raw };
     };
     return parentMessageId ? post() : traceOutbound(spaceId, post);

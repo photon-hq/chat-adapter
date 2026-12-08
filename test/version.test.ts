@@ -20,7 +20,9 @@ describe(createPhotonAdapter, () => {
     const server = createServer((request, response) => {
       requests.push(request);
       response
-        .writeHead(200, { "content-type": "application/json" })
+        .writeHead(request.method === "POST" ? 202 : 200, {
+          "content-type": "application/json",
+        })
         .end('{"items":[]}');
     });
 

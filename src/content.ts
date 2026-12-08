@@ -1,4 +1,5 @@
 import { cardToFallbackText, extractCard } from "@chat-adapter/shared";
+import type { SendTextContent } from "@photon-ai/api";
 import type { AdapterPostableMessage, Attachment, Root } from "chat";
 import { parseMarkdown, stringifyMarkdown } from "chat";
 
@@ -52,7 +53,7 @@ export function readContent(content: PhotonContent): ContentParts {
 /** Turns a Chat SDK message into Photon text content, or nothing when it has no text. */
 export function toTextContent(
   message: AdapterPostableMessage
-): PhotonContent | undefined {
+): SendTextContent | undefined {
   const card = extractCard(message);
   if (card) {
     return plainText(cardToFallbackText(card));
@@ -78,11 +79,11 @@ export function attachmentType(mimeType?: string): Attachment["type"] {
     : "file";
 }
 
-function plainText(text: string): PhotonContent | undefined {
+function plainText(text: string): SendTextContent | undefined {
   return text.trim() ? { type: "text", format: "plain", text } : undefined;
 }
 
-function markdownText(ast: Root): PhotonContent | undefined {
+function markdownText(ast: Root): SendTextContent | undefined {
   const text = stringifyMarkdown(withoutHtml(ast)).trim();
   return text ? { type: "text", format: "markdown", text } : undefined;
 }

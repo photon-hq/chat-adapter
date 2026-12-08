@@ -1,3 +1,4 @@
+import type { Attachment as PhotonAttachment } from "@photon-ai/api";
 import type { Attachment, Author } from "chat";
 import {
   Message,
@@ -11,7 +12,7 @@ import {
 import type { PhotonClient } from "./client";
 import type { ContentParts } from "./content";
 import { attachmentType } from "./content";
-import type { PhotonAttachment, PhotonMessage } from "./types";
+import type { PhotonMessage } from "./types";
 
 /** Builds a Chat SDK Message, looking up each attachment's name, type, and size. */
 export async function toChatMessage(
@@ -23,10 +24,12 @@ export async function toChatMessage(
   const attachments = await Promise.all(
     parts.attachmentIds.map((id) =>
       client
-        .request("GET", `/attachments/${id}`, "fetchAttachment")
-        .then(async (response) =>
-          toAttachment(client, id, (await response.json()) as PhotonAttachment)
+        .call<PhotonAttachment>("fetchAttachment", (projects, projectId) =>
+          projects.getAttachment({
+            path: { id: projectId, attachmentId: id },
+          })
         )
+        .then((info) => toAttachment(client, id, info))
         // A failed lookup costs the attachment its type and name, not the message.
         .catch(() => toAttachment(client, id))
     )

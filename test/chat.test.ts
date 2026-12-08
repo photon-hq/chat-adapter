@@ -57,17 +57,16 @@ function messageEvent(n: number, text: string) {
 }
 
 function pingPongBot(baseUrl?: string) {
-  const fetchMock = vi.fn<
-    (url: string, init: RequestInit) => Promise<Response>
-  >(() =>
-    Promise.resolve(
-      Response.json(
-        { id: "pho_msg_00000000000000000000000009" },
-        { status: 202 }
-      )
-    )
-  );
-  vi.stubGlobal("fetch", fetchMock);
+  const sent: unknown[] = [];
+  vi.stubGlobal("fetch", async (request: Request) => {
+    if (request.url.endsWith("/messages")) {
+      sent.push(await request.json());
+    }
+    return Response.json(
+      { id: "pho_msg_00000000000000000000000009" },
+      { status: 202 }
+    );
+  });
 
   const state = createMemoryState();
   const chat = new Chat({
@@ -88,10 +87,7 @@ function pingPongBot(baseUrl?: string) {
     seen.push(message.text);
     await thread.post("pong");
   });
-  const replies = () =>
-    fetchMock.mock.calls
-      .filter(([url]) => url.endsWith("/messages"))
-      .map(([, init]) => JSON.parse(init.body as string));
+  const replies = () => sent;
   return { chat, state, seen, replies };
 }
 

@@ -109,6 +109,7 @@ async function* chunks() {
 }
 
 let fetchMock: Mock<typeof fetch>;
+let requestBodies: string[];
 let processMessage: Mock<ChatInstance["processMessage"]>;
 let processReaction: Mock<ChatInstance["processReaction"]>;
 let processMessageUpdated: Mock<ChatInstance["processMessageUpdated"]>;
@@ -116,7 +117,11 @@ let processMessageDeleted: Mock<ChatInstance["processMessageDeleted"]>;
 
 async function setup(config: PhotonAdapterConfig = {}) {
   fetchMock = vi.fn<typeof fetch>();
-  vi.stubGlobal("fetch", fetchMock);
+  requestBodies = [];
+  vi.stubGlobal("fetch", async (request: Request) => {
+    requestBodies.push(await request.clone().text());
+    return fetchMock(request);
+  });
   const adapter = createPhotonAdapter({
     projectId: PROJECT,
     apiKey: "pho_sk_test",
@@ -161,12 +166,12 @@ async function receive(request: Request, ...responses: Response[]) {
 }
 
 function call(index: number) {
-  const [url, init] = fetchMock.mock.calls[index] as [string, RequestInit];
+  const [request] = fetchMock.mock.calls[index] as [Request];
   return {
-    url: new URL(url),
-    method: init.method,
-    headers: new Headers(init.headers),
-    body: init.body,
+    url: new URL(request.url),
+    method: request.method,
+    headers: request.headers,
+    body: requestBodies[index] as string,
   };
 }
 
@@ -380,7 +385,7 @@ describe("sending", () => {
     );
     expect(request.headers.get("authorization")).toBe("Bearer pho_sk_test");
     expect(request.headers.get("idempotency-key")).toMatch(UUID);
-    expect(JSON.parse(request.body as string)).toStrictEqual({
+    expect(JSON.parse(request.body)).toStrictEqual({
       spaceId: SPACE,
       senderId: AGENT,
       content: { type: "text", format: "markdown", text: "**Hi**there" },
@@ -395,7 +400,7 @@ describe("sending", () => {
     const adapter = await setup();
     fetchMock.mockResolvedValueOnce(sent({}));
     await adapter.postMessage(THREAD, "2 * 3 = 6");
-    expect(JSON.parse(call(0).body as string).content).toStrictEqual({
+    expect(JSON.parse(call(0).body).content).toStrictEqual({
       type: "text",
       format: "plain",
       text: "2 * 3 = 6",
@@ -422,17 +427,17 @@ describe("sending", () => {
       ?.match(MULTIPART_BOUNDARY)?.groups?.boundary;
     expect(boundary).toBeTruthy();
     expect(upload.headers.get("idempotency-key")).toBeTruthy();
-    const body = Buffer.from(await (upload.body as Blob).arrayBuffer());
+    const body = Buffer.from(upload.body);
     expect(body).toStrictEqual(
       Buffer.concat([
         Buffer.from(
-          `--${boundary}\r\nContent-Type: application/json\r\n\r\n{"contentType":"image/png","sizeBytes":3,"filename":"dot.png"}\r\n--${boundary}\r\nContent-Type: image/png\r\n\r\n`
+          `--${boundary}\r\nContent-Type: application/json\r\n\r\n{"contentType":"image/png","filename":"dot.png","sizeBytes":3}\r\n--${boundary}\r\nContent-Type: image/png\r\n\r\n`
         ),
         Buffer.from([1, 2, 3]),
         Buffer.from(`\r\n--${boundary}--\r\n`),
       ])
     );
-    expect(JSON.parse(call(1).body as string).content).toStrictEqual({
+    expect(JSON.parse(call(1).body).content).toStrictEqual({
       type: "attachment",
       attachmentId: ATTACHMENT,
     });
@@ -450,7 +455,7 @@ describe("sending", () => {
     await adapter.deleteMessage(THREAD, parent);
     await adapter.addReaction(THREAD, parent, "thumbs_up");
 
-    const bodies = [0, 1, 2].map((i) => JSON.parse(call(i).body as string));
+    const bodies = [0, 1, 2].map((i) => JSON.parse(call(i).body));
     expect(bodies.map((body) => body.parentMessageId)).toStrictEqual([
       parent,
       parent,
@@ -473,9 +478,7 @@ describe("sending", () => {
     await adapter.stream(THREAD, chunks());
 
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(JSON.parse(call(0).body as string).content.text).toBe(
-      "Hello, **world**"
-    );
+    expect(JSON.parse(call(0).body).content.text).toBe("Hello, **world**");
   });
 
   it("raises NotImplementedError when the platform lacks the content type", async () => {
@@ -504,7 +507,7 @@ describe("sending", () => {
 
     await expect(adapter.openDM(PEER)).resolves.toBe(THREAD);
     expect(call(0).url.pathname).toBe(`/v1/projects/${PROJECT}/users/${PEER}`);
-    expect(JSON.parse(call(1).body as string)).toStrictEqual({
+    expect(JSON.parse(call(1).body)).toStrictEqual({
       participantIds: [AGENT, PEER],
       platform: "imessage",
     });
@@ -525,7 +528,7 @@ describe("sending", () => {
     expect(call(0).url.pathname).toBe(
       `/v1/projects/${PROJECT}/spaces/${SPACE}/typing`
     );
-    expect(JSON.parse(call(0).body as string)).toStrictEqual({
+    expect(JSON.parse(call(0).body)).toStrictEqual({
       senderId: AGENT,
       typing: true,
     });
@@ -558,11 +561,22 @@ describe("startTyping", () => {
 });
 
 describe("fetchMessages", () => {
+  it("returns a Message from a platform the SDK does not know as the API sent it", async () => {
+    const adapter = await setup();
+    const signal = JSON.parse(
+      JSON.stringify(received).replaceAll('"imessage"', '"signal"')
+    );
+    fetchMock.mockResolvedValueOnce(json({ items: [signal] }));
+
+    const page = await adapter.fetchMessages(THREAD);
+    expect(page.messages.map((message) => message.raw)).toStrictEqual([signal]);
+  });
+
   it("keeps the cursor when an Agent's history page has only ignored content", async () => {
     const adapter = await setup();
     fetchMock.mockImplementation((input) =>
       Promise.resolve(
-        new URL(String(input)).searchParams.has("excludeContentTypes")
+        new URL((input as Request).url).searchParams.has("excludeContentTypes")
           ? json(
               {
                 code: "INVALID_REQUEST",

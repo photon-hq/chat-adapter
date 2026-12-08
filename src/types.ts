@@ -66,10 +66,3 @@ export interface PhotonEvent {
   id?: string;
   type?: string;
 }
-
-export interface PhotonAttachment {
-  contentType: string;
-  filename?: string;
-  id: string;
-  sizeBytes: number;
-}
