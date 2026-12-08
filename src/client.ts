@@ -23,12 +23,14 @@ export class PhotonClient {
     this.options = options;
     this.photon = new Photon({
       baseUrl: options.baseUrl,
-      // Looked up per call, so a fetch patched in after construction still applies.
+      // Looked up per call, so a fetch patched in after construction (tracing, mocks) still applies.
       fetch: (input, init) => fetch(input, init),
       headers: {
         authorization: `Bearer ${options.apiKey}`,
         "Photon-Version": API_VERSION,
       },
+      // One limit covers every call, and an attempt includes its upload or download.
+      timeoutMs: 120_000,
     });
   }
 
@@ -94,6 +96,7 @@ export class PhotonClient {
 }
 
 // The SDK wraps an object from a platform it does not know as { platform: "UNKNOWN", raw }.
+// shortcut: also unwraps user metadata shaped like the wrapper, drop when the SDK can return undecoded bodies.
 function unwrap(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(unwrap);

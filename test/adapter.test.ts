@@ -561,6 +561,17 @@ describe("startTyping", () => {
 });
 
 describe("fetchMessages", () => {
+  it("uses a fetch patched in after the adapter was created", async () => {
+    const adapter = await setup();
+    const patched = vi.fn<typeof fetch>(() =>
+      Promise.resolve(json({ items: [] }))
+    );
+    vi.stubGlobal("fetch", patched);
+
+    await adapter.fetchMessages(THREAD);
+    expect(patched).toHaveBeenCalledOnce();
+  });
+
   it("returns a Message from a platform the SDK does not know as the API sent it", async () => {
     const adapter = await setup();
     const signal = JSON.parse(
