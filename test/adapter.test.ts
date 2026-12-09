@@ -305,6 +305,72 @@ describe("handleWebhook", () => {
     expect(processMessage).not.toHaveBeenCalled();
   });
 
+  it("routes an inbound edit as the updated original Message", async () => {
+    await receive(
+      inbound({
+        content: {
+          type: "message.update",
+          content: { type: "text", format: "plain", text: "fixed" },
+        },
+      })
+    );
+    const update = processMessageUpdated.mock.calls[0]?.[0];
+    expect(update?.threadId).toBe(THREAD);
+    const factory = update?.message as () => Promise<Message>;
+    await expect(factory()).resolves.toMatchObject({
+      id: ORIGINAL,
+      text: "fixed",
+      metadata: { edited: true },
+    });
+    expect(processMessage).not.toHaveBeenCalled();
+  });
+
+  it("routes the removal of a reaction, which deletes the reaction's Message", async () => {
+    const reaction = "pho_msg_00000000000000000000000006";
+    await receive(
+      inbound({
+        parentMessageId: reaction,
+        content: { type: "message.delete" },
+      }),
+      json({
+        ...received,
+        id: reaction,
+        parentMessageId: ORIGINAL,
+        content: { type: "reaction", reaction: "❤️" },
+      })
+    );
+    expect(call(0).url.pathname).toBe(
+      `/v1/projects/${PROJECT}/messages/${reaction}`
+    );
+    expect(processReaction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        added: false,
+        emoji: emoji.heart,
+        messageId: ORIGINAL,
+        threadId: THREAD,
+      }),
+      expect.anything()
+    );
+    expect(processMessageDeleted).not.toHaveBeenCalled();
+  });
+
+  it("routes the deletion of any other Message to the delete handlers", async () => {
+    const adapter = await receive(
+      inbound({ content: { type: "message.delete" } }),
+      json({ ...received, id: ORIGINAL })
+    );
+    expect(processMessageDeleted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        adapter,
+        messageId: ORIGINAL,
+        threadId: THREAD,
+        channelId: `photon:${SPACE}`,
+      }),
+      expect.anything()
+    );
+    expect(processReaction).not.toHaveBeenCalled();
+  });
+
   it("routes message.updated as the edited Message", async () => {
     await receive(
       inbound(
@@ -355,7 +421,7 @@ describe("handleWebhook", () => {
     expect(processMessageDeleted).not.toHaveBeenCalled();
   });
 
-  it("routes the deletion of any other Message to the delete handlers", async () => {
+  it("routes message.deleted for any other Message to the delete handlers", async () => {
     const adapter = await receive(
       inbound(
         {

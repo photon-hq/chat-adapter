@@ -97,7 +97,7 @@ Overlapping listeners are fine: Chat SDK drops a message it has already handled.
 ## Setup
 
 1. In the [Photon dashboard](https://app.photon.codes), create a project API key (`pho_sk_...`).
-2. To receive by webhook, add a webhook destination pointing at your route, with the `message.received` event, and copy its signing secret (`whsec_...`). Also add `message.updated` and `message.deleted` when your project's event catalog lists them; until then, a webhook gets no edits, deletions, or reaction removals. The websocket needs only the API key, and receives every event Photon emits for the project.
+2. To receive by webhook, add a webhook destination pointing at your route, with the `message.received` event, and copy its signing secret (`whsec_...`). Also add `message.updated` and `message.deleted` when your project's event catalog lists them; until then, a webhook gets edits, deletions, and reaction removals only where Photon still sends them as `message.received` content. The websocket needs only the API key, and receives every event Photon emits for the project.
 3. Set the environment variables:
 
 | Variable | Option | Description |
@@ -140,8 +140,8 @@ Message authors use the sender's handle, or its user ID when a fallback user sna
 | `delete` | Photon's delete operation, where the platform supports it |
 | `addReaction` | `reaction`, where the platform supports it |
 | `openDM` | The direct Space between `agentUserId` and the user, created if needed |
-| `onReaction` | Inbound `reaction` Messages, and removals (`message.deleted` for a reaction Message) |
-| `onMessageUpdated` / `onMessageDeleted` | `message.updated` / `message.deleted` for an inbound Message |
+| `onReaction` | Inbound `reaction` Messages, and removals (`message.deleted` for a reaction Message, or a `message.delete` of one) |
+| `onMessageUpdated` / `onMessageDeleted` | `message.updated` / `message.deleted` for an inbound Message, or inbound `message.update` / `message.delete` content, carrying the original Message's ID |
 | `startTyping` | `typing` content; a no-op where the platform has none |
 | `fetchMessages` | Space history, paginated |
 | `fetchThread` | The Space |

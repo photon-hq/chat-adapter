@@ -311,6 +311,16 @@ describe("OpenTelemetry instrumentation", () => {
         parentMessageId: INBOUND_ID,
         content: { type: "reaction", reaction: "👍" },
       }),
+      ...[
+        { type: "message.update", content: { type: "text", text: "fixed" } },
+        { type: "message.delete" },
+      ].map((content, index) =>
+        deliver(chat, {
+          id: `pho_msg_${index + 5}`,
+          parentMessageId: INBOUND_ID,
+          content,
+        })
+      ),
       deliver(
         chat,
         {
