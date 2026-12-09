@@ -97,7 +97,7 @@ Overlapping listeners are fine: Chat SDK drops a message it has already handled.
 ## Setup
 
 1. In the [Photon dashboard](https://app.photon.codes), create a project API key (`pho_sk_...`).
-2. To receive by webhook, add a webhook destination pointing at your route, with the `message.received` event, and copy its signing secret (`whsec_...`). The websocket needs only the API key.
+2. To receive by webhook, add a webhook destination pointing at your route, with the `message.received`, `message.updated`, and `message.deleted` events, and copy its signing secret (`whsec_...`). The websocket needs only the API key.
 3. Set the environment variables:
 
 | Variable | Option | Description |
@@ -134,26 +134,27 @@ Message authors use the sender's handle, or its user ID when a fallback user sna
 
 | Chat SDK | Photon |
 | --- | --- |
-| Receive messages | `message.received`, by webhook (Standard Webhooks signatures) or websocket |
+| Receive messages | `message.received`, `message.updated`, and `message.deleted`, by webhook (Standard Webhooks signatures) or websocket |
 | `post` | Text (Markdown or plain) and files, uploaded as attachments |
 | Streaming | Collected and sent once, complete |
-| `edit` / `delete` | `message.update` / `message.delete`, where the platform supports them |
+| `delete` | Photon's delete operation, where the platform supports it |
 | `addReaction` | `reaction`, where the platform supports it |
 | `openDM` | The direct Space between `agentUserId` and the user, created if needed |
-| `onReaction` | Inbound `reaction` Messages, and removals (a `message.delete` of a reaction Message) |
-| `onMessageUpdated` / `onMessageDeleted` | Inbound `message.update` / `message.delete`, carrying the original Message's ID |
-| `startTyping` | Space typing; a no-op where the platform has none |
+| `onReaction` | Inbound `reaction` Messages, and removals (`message.deleted` for a reaction Message) |
+| `onMessageUpdated` / `onMessageDeleted` | `message.updated` / `message.deleted` for an inbound Message |
+| `startTyping` | `typing` content; a no-op where the platform has none |
 | `fetchMessages` | Space history, paginated |
 | `fetchThread` | The Space |
-| `markAsRead` | Read receipts |
+| `markAsRead` | Marks the whole Space read: Photon's read receipts are per conversation |
 | Inbound attachments | Name, type, and size, with `fetchData()` to download |
 
-Platforms differ: when one doesn't support an operation, Photon refuses it and the adapter throws Chat SDK's `NotImplementedError`. For example, iMessage doesn't support edits, deletes, or reactions yet; Telegram supports edits and deletes.
+Platforms differ: when one doesn't support an operation, Photon refuses it and the adapter throws Chat SDK's `NotImplementedError`.
 
 Markdown goes to Photon as Markdown, and each platform renders what it can (SMS gets plain text). Raw HTML in Markdown is dropped, because Photon rejects it.
 
 ## Not supported yet
 
+- `edit`: Photon's public API can't edit a sent message yet, so `editMessage` throws `NotImplementedError`.
 - `removeReaction`: Chat SDK names a reaction by the message it's on and its emoji, but Photon removes a reaction by deleting the reaction's own message, which its API can't look up from the reacted message.
 - Cards and modals: Photon content has no buttons or other actions, so cards are sent as their fallback text and modals can't open.
 

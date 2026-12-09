@@ -59,6 +59,7 @@ const received: PhotonMessage = {
   },
   createdAt: "2026-11-04T10:00:01.000Z",
   updatedAt: "2026-11-04T10:00:01.000Z",
+  deletedAt: null,
   metadata: {},
   timestamps: { receivedAt: "2026-11-04T10:00:00.000Z" },
 };
@@ -275,9 +276,10 @@ describe("handleWebhook", () => {
   });
 
   const ORIGINAL = "pho_msg_00000000000000000000000005";
-  const inbound = (object: Partial<PhotonMessage>) =>
+  const inbound = (object: Partial<PhotonMessage>, type = event.type) =>
     signedRequest({
       ...event,
+      type,
       data: {
         projectId: PROJECT,
         object: { ...received, parentMessageId: ORIGINAL, ...object },
@@ -303,14 +305,17 @@ describe("handleWebhook", () => {
     expect(processMessage).not.toHaveBeenCalled();
   });
 
-  it("routes an inbound edit as the updated original Message", async () => {
+  it("routes message.updated as the edited Message", async () => {
     await receive(
-      inbound({
-        content: {
-          type: "message.update",
+      inbound(
+        {
+          id: ORIGINAL,
+          parentMessageId: undefined,
           content: { type: "text", format: "plain", text: "fixed" },
+          updatedAt: "2026-11-04T10:05:00.000Z",
         },
-      })
+        "message.updated"
+      )
     );
     const update = processMessageUpdated.mock.calls[0]?.[0];
     expect(update?.threadId).toBe(THREAD);
@@ -318,28 +323,26 @@ describe("handleWebhook", () => {
     await expect(factory()).resolves.toMatchObject({
       id: ORIGINAL,
       text: "fixed",
-      metadata: { edited: true },
+      metadata: {
+        edited: true,
+        editedAt: new Date("2026-11-04T10:05:00.000Z"),
+      },
     });
     expect(processMessage).not.toHaveBeenCalled();
   });
 
-  it("routes the removal of a reaction, which deletes the reaction's Message", async () => {
-    const reaction = "pho_msg_00000000000000000000000006";
+  it("routes the deletion of a reaction's Message as its removal", async () => {
     await receive(
-      inbound({
-        parentMessageId: reaction,
-        content: { type: "message.delete" },
-      }),
-      json({
-        ...received,
-        id: reaction,
-        parentMessageId: ORIGINAL,
-        content: { type: "reaction", reaction: "❤️" },
-      })
+      inbound(
+        {
+          id: "pho_msg_00000000000000000000000006",
+          content: { type: "reaction", reaction: "❤️" },
+          deletedAt: "2026-11-04T10:05:00.000Z",
+        },
+        "message.deleted"
+      )
     );
-    expect(call(0).url.pathname).toBe(
-      `/v1/projects/${PROJECT}/messages/${reaction}`
-    );
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(processReaction).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         added: false,
@@ -354,8 +357,14 @@ describe("handleWebhook", () => {
 
   it("routes the deletion of any other Message to the delete handlers", async () => {
     const adapter = await receive(
-      inbound({ content: { type: "message.delete" } }),
-      json({ ...received, id: ORIGINAL })
+      inbound(
+        {
+          id: ORIGINAL,
+          parentMessageId: undefined,
+          deletedAt: "2026-11-04T10:05:00.000Z",
+        },
+        "message.deleted"
+      )
     );
     expect(processMessageDeleted).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -363,10 +372,33 @@ describe("handleWebhook", () => {
         messageId: ORIGINAL,
         threadId: THREAD,
         channelId: `photon:${SPACE}`,
+        deletedAt: new Date("2026-11-04T10:05:00.000Z"),
       }),
       expect.anything()
     );
     expect(processReaction).not.toHaveBeenCalled();
+  });
+
+  it("ignores edits and deletions of the Agents' own Messages", async () => {
+    const own = {
+      status: "delivered",
+      sentBy: received.receivedBy,
+      receivedBy: received.sentBy,
+      parentMessageId: undefined,
+      timestamps: {
+        dispatchedAt: "2026-11-04T10:00:01.000Z",
+        deliveredAt: "2026-11-04T10:00:02.000Z",
+      },
+    } as Partial<PhotonMessage>;
+    await receive(inbound(own, "message.updated"));
+    expect(processMessageUpdated).not.toHaveBeenCalled();
+    await receive(
+      inbound(
+        { ...own, deletedAt: "2026-11-04T10:05:00.000Z" },
+        "message.deleted"
+      )
+    );
+    expect(processMessageDeleted).not.toHaveBeenCalled();
   });
 });
 
@@ -443,32 +475,32 @@ describe("sending", () => {
     });
   });
 
-  it("edits, deletes, and reacts by sending against the parent Message", async () => {
+  it("deletes with the delete operation and reacts against the parent Message", async () => {
     const adapter = await setup();
     fetchMock
-      .mockResolvedValueOnce(sent({}))
-      .mockResolvedValueOnce(sent({}))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
       .mockResolvedValueOnce(sent({}));
     const parent = "pho_msg_00000000000000000000000002";
 
-    await adapter.editMessage(THREAD, parent, "fixed");
     await adapter.deleteMessage(THREAD, parent);
     await adapter.addReaction(THREAD, parent, "thumbs_up");
 
-    const bodies = [0, 1, 2].map((i) => JSON.parse(call(i).body));
-    expect(bodies.map((body) => body.parentMessageId)).toStrictEqual([
-      parent,
-      parent,
-      parent,
+    expect([call(0).method, call(0).url.pathname]).toStrictEqual([
+      "DELETE",
+      `/v1/projects/${PROJECT}/messages/${parent}`,
     ]);
-    expect(bodies.map((body) => body.content)).toStrictEqual([
-      {
-        type: "message.update",
-        content: { type: "text", format: "plain", text: "fixed" },
-      },
-      { type: "message.delete" },
-      { type: "reaction", reaction: "👍" },
-    ]);
+    expect(JSON.parse(call(1).body)).toMatchObject({
+      parentMessageId: parent,
+      content: { type: "reaction", reaction: "👍" },
+    });
+  });
+
+  it("can't edit, which Photon's API doesn't offer", async () => {
+    const adapter = await setup();
+    await expect(
+      adapter.editMessage(THREAD, "pho_msg_00000000000000000000000002", "x")
+    ).rejects.toBeInstanceOf(NotImplementedError);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("collects a stream into one message", async () => {
@@ -489,13 +521,17 @@ describe("sending", () => {
           code: "UNSUPPORTED_CONTENT",
           status: 422,
           title: "Unsupported Content",
-          detail: "imessage does not support message.update",
+          detail: "sms does not support reaction",
         },
         422
       )
     );
     await expect(
-      adapter.editMessage(THREAD, "pho_msg_00000000000000000000000002", "x")
+      adapter.addReaction(
+        THREAD,
+        "pho_msg_00000000000000000000000002",
+        "thumbs_up"
+      )
     ).rejects.toBeInstanceOf(NotImplementedError);
   });
 
@@ -514,6 +550,17 @@ describe("sending", () => {
     expect(call(1).headers.get("idempotency-key")).toMatch(UUID);
   });
 
+  it("asks for another openDM while Photon is still creating the Space", async () => {
+    const adapter = await setup({ agentUserId: AGENT });
+    fetchMock
+      .mockResolvedValueOnce(json({ ...received.sentBy }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }));
+
+    await expect(adapter.openDM(PEER)).rejects.toThrow(
+      "Photon accepted the Space but is still creating it"
+    );
+  });
+
   it("needs an Agent to open a DM from", async () => {
     const adapter = await setup();
     await expect(adapter.openDM(PEER)).rejects.toThrow(
@@ -523,15 +570,24 @@ describe("sending", () => {
 
   it("starts typing as the thread's Agent", async () => {
     const adapter = await setup();
-    fetchMock.mockResolvedValueOnce(json({}, 202));
+    fetchMock.mockResolvedValueOnce(sent({ type: "typing", active: true }));
     await adapter.startTyping(THREAD);
-    expect(call(0).url.pathname).toBe(
-      `/v1/projects/${PROJECT}/spaces/${SPACE}/typing`
-    );
+    expect(call(0).url.pathname).toBe(`/v1/projects/${PROJECT}/messages`);
     expect(JSON.parse(call(0).body)).toStrictEqual({
+      spaceId: SPACE,
       senderId: AGENT,
-      typing: true,
+      content: { type: "typing", active: true },
     });
+  });
+
+  it("marks the thread's Space read", async () => {
+    const adapter = await setup();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 202 }));
+    await adapter.markAsRead(THREAD, "pho_msg_00000000000000000000000001");
+    expect([call(0).method, call(0).url.pathname]).toStrictEqual([
+      "POST",
+      `/v1/projects/${PROJECT}/spaces/${SPACE}/read`,
+    ]);
   });
 });
 
