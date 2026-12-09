@@ -372,7 +372,8 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
         query: {
           spaceId,
           perspectiveUserId: agentUserId,
-          pageSize: options.limit ?? 50,
+          // The API rejects a pageSize above 200; a capped page still returns its cursor.
+          pageSize: Math.min(options.limit ?? 50, 200),
           order: forward ? "asc" : "desc",
           pageToken: options.cursor || undefined,
         },

@@ -29,6 +29,8 @@ export class PhotonClient {
         authorization: `Bearer ${options.apiKey}`,
         "Photon-Version": API_VERSION,
       },
+      // The adapter records its own spans; the SDK's would add a second send span to each post and one to every edit, delete and reaction.
+      telemetry: false,
       // One limit covers every call, and an attempt includes its upload or download.
       timeoutMs: 120_000,
     });

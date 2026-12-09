@@ -621,6 +621,18 @@ describe("fetchMessages", () => {
     expect(page).toStrictEqual({ messages: [], nextCursor: "next.page" });
   });
 
+  it("asks for at most 200 Messages, the API's largest page", async () => {
+    const adapter = await setup();
+    fetchMock.mockResolvedValueOnce(
+      json({ items: [], nextPageToken: "abc.def" })
+    );
+
+    const page = await adapter.fetchMessages(THREAD, { limit: 500 });
+
+    expect(call(0).url.searchParams.get("pageSize")).toBe("200");
+    expect(page.nextCursor).toBe("abc.def");
+  });
+
   it("reads the Agent's view of the Space, oldest first", async () => {
     const adapter = await setup();
     const reply: PhotonMessage = {
