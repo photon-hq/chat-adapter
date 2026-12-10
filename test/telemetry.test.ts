@@ -27,9 +27,12 @@ const OUTBOUND_ID = "pho_msg_9";
 const THREAD = `photon:${SPACE}:${AGENT}:direct`;
 const KEY = Buffer.alloc(32, 9);
 
-const inboundEvent = (overrides: Partial<PhotonMessage> = {}) => ({
+const inboundEvent = (
+  overrides: Partial<PhotonMessage> = {},
+  type = "message.received"
+) => ({
   id: `pho_evt_${overrides.id ?? INBOUND_ID}`,
-  type: "message.received",
+  type,
   data: {
     object: {
       id: INBOUND_ID,
@@ -46,8 +49,8 @@ const inboundEvent = (overrides: Partial<PhotonMessage> = {}) => ({
   },
 });
 
-function signedWebhook(overrides?: Partial<PhotonMessage>) {
-  const event = inboundEvent(overrides);
+function signedWebhook(overrides?: Partial<PhotonMessage>, type?: string) {
+  const event = inboundEvent(overrides, type);
   const body = JSON.stringify(event);
   const timestamp = String(Math.floor(Date.now() / 1000));
   const sig = createHmac("sha256", KEY)
@@ -80,9 +83,13 @@ function createBot(baseUrl?: string) {
   return { adapter, chat };
 }
 
-async function deliver(chat: Chat, overrides?: Partial<PhotonMessage>) {
+async function deliver(
+  chat: Chat,
+  overrides?: Partial<PhotonMessage>,
+  type?: string
+) {
   const tasks: Promise<unknown>[] = [];
-  const response = await chat.webhooks.photon(signedWebhook(overrides), {
+  const response = await chat.webhooks.photon(signedWebhook(overrides, type), {
     waitUntil: (task) => tasks.push(task),
   });
   await Promise.all(tasks);
@@ -104,12 +111,14 @@ describe("OpenTelemetry instrumentation", () => {
     trace.setGlobalTracerProvider(provider);
     vi.stubGlobal(
       "fetch",
-      vi.fn(() =>
+      vi.fn((request: Request) =>
         Promise.resolve(
-          Response.json(
-            { id: OUTBOUND_ID, content: { type: "text", text: "pong" } },
-            { status: 202 }
-          )
+          request.method === "DELETE"
+            ? new Response(null, { status: 202 })
+            : Response.json(
+                { id: OUTBOUND_ID, content: { type: "text", text: "pong" } },
+                { status: 202 }
+              )
         )
       )
     );
@@ -290,23 +299,43 @@ describe("OpenTelemetry instrumentation", () => {
   it("emits zero spans for edits, deletes, and reactions in either direction", async () => {
     const { adapter, chat } = createBot();
     await chat.initialize();
-    await adapter.editMessage(THREAD, OUTBOUND_ID, "edited");
+    await expect(
+      adapter.editMessage(THREAD, OUTBOUND_ID, "edited")
+    ).rejects.toThrow("can't edit a sent Message");
     await adapter.deleteMessage(THREAD, OUTBOUND_ID);
     await adapter.addReaction(THREAD, OUTBOUND_ID, "thumbs_up");
 
-    await Promise.all(
-      [
-        { type: "reaction", reaction: "👍" },
+    await Promise.all([
+      deliver(chat, {
+        id: "pho_msg_2",
+        parentMessageId: INBOUND_ID,
+        content: { type: "reaction", reaction: "👍" },
+      }),
+      ...[
         { type: "message.update", content: { type: "text", text: "fixed" } },
         { type: "message.delete" },
       ].map((content, index) =>
         deliver(chat, {
-          id: `pho_msg_${index + 2}`,
+          id: `pho_msg_${index + 5}`,
           parentMessageId: INBOUND_ID,
           content,
         })
-      )
-    );
+      ),
+      deliver(
+        chat,
+        {
+          id: "pho_msg_3",
+          content: { type: "text", format: "plain", text: "fixed" },
+          updatedAt: "2026-11-04T10:05:00.000Z",
+        },
+        "message.updated"
+      ),
+      deliver(
+        chat,
+        { id: "pho_msg_4", deletedAt: "2026-11-04T10:05:00.000Z" },
+        "message.deleted"
+      ),
+    ]);
 
     expect(exporter.getFinishedSpans()).toStrictEqual([]);
   });

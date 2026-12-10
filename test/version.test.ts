@@ -19,10 +19,12 @@ describe(createPhotonAdapter, () => {
     const requests: IncomingMessage[] = [];
     const server = createServer((request, response) => {
       requests.push(request);
+      if (request.method === "POST") {
+        response.writeHead(202).end();
+        return;
+      }
       response
-        .writeHead(request.method === "POST" ? 202 : 200, {
-          "content-type": "application/json",
-        })
+        .writeHead(200, { "content-type": "application/json" })
         .end('{"items":[]}');
     });
 
@@ -83,7 +85,7 @@ describe(createPhotonAdapter, () => {
       ])
     ).toStrictEqual([
       ["GET", `${PROJECT_PATH}/messages`, [API_VERSION]],
-      ["POST", `${PROJECT_PATH}/messages/message/read`, [API_VERSION]],
+      ["POST", `${PROJECT_PATH}/spaces/space/read`, [API_VERSION]],
     ]);
     expect(subscriptions).toStrictEqual([
       { versions: [], input: { startSeq: 0, apiVersion: API_VERSION } },

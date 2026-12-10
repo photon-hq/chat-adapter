@@ -1,4 +1,8 @@
-import { extractFiles, ValidationError } from "@chat-adapter/shared";
+import {
+  AdapterError,
+  extractFiles,
+  ValidationError,
+} from "@chat-adapter/shared";
 import type { SendContent } from "@photon-ai/api";
 import type {
   Adapter,
@@ -45,6 +49,11 @@ import type {
 import { verifyWebhookSignature } from "./webhook";
 
 const DEFAULT_BASE_URL = "https://api.photon.codes";
+const MESSAGE_EVENTS = new Set([
+  "message.received",
+  "message.updated",
+  "message.deleted",
+]);
 const TRAILING_SLASHES = /\/+$/u;
 
 export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
@@ -134,7 +143,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
 
   /**
    * Handles a Photon webhook delivery: verifies its Standard Webhooks
-   * signature, then routes `message.received` into the Chat SDK. Every other
+   * signature, then routes its Message events into the Chat SDK. Every other
    * event is acknowledged so Photon does not retry it.
    */
   async handleWebhook(
@@ -261,28 +270,19 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   }
 
   async editMessage(
-    threadId: string,
-    messageId: string,
-    message: AdapterPostableMessage
+    _threadId: string,
+    _messageId: string,
+    _message: AdapterPostableMessage
   ): Promise<RawMessage<PhotonMessage>> {
-    const text = toTextContent(message);
-    if (!text) {
-      throw new ValidationError(NAME, "editMessage needs text");
-    }
-    return this.send(
-      threadId,
-      { type: "message.update", content: text },
-      "editMessage",
-      messageId
+    throw new NotImplementedError(
+      "Photon's public API can't edit a sent Message yet",
+      "editMessage"
     );
   }
 
-  async deleteMessage(threadId: string, messageId: string): Promise<void> {
-    await this.send(
-      threadId,
-      { type: "message.delete" },
-      "deleteMessage",
-      messageId
+  async deleteMessage(_threadId: string, messageId: string): Promise<void> {
+    await this.client.call("deleteMessage", (projects, id) =>
+      projects.deleteMessage({ path: { id, messageId } })
     );
   }
 
@@ -319,7 +319,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       "openDM",
       (projects, id) => projects.getUser({ path: { id, userId } })
     );
-    const space = await this.client.call<PhotonSpace>(
+    const space = await this.client.call<PhotonSpace | undefined>(
       "openDM",
       (projects, id) =>
         projects.createOrGetSpace({
@@ -327,6 +327,13 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
           body: { participantIds: [agentUserId, userId], platform },
         })
     );
+    // A 202 has no Space yet; direct Spaces converge by participants, so a later call returns it.
+    if (!space) {
+      throw new AdapterError(
+        "openDM: Photon accepted the Space but is still creating it; call openDM again shortly",
+        NAME
+      );
+    }
     return this.encodeThreadId({
       spaceId: space.id,
       agentUserId,
@@ -339,9 +346,13 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     const { spaceId, agentUserId } = this.decodeThreadId(threadId);
     await this.client
       .call("startTyping", (projects, id) =>
-        projects.setSpaceTyping({
-          path: { id, spaceId },
-          body: { senderId: agentUserId, typing: true },
+        projects.sendMessage({
+          path: { id },
+          body: {
+            spaceId,
+            senderId: agentUserId,
+            content: { type: "typing", active: true },
+          },
         })
       )
       .catch((error: unknown) => {
@@ -351,9 +362,11 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       });
   }
 
-  async markAsRead(_threadId: string, messageId: string): Promise<void> {
+  // Photon's read state is per Space: everything received in it so far counts as read.
+  async markAsRead(threadId: string, _messageId: string): Promise<void> {
+    const { spaceId } = this.decodeThreadId(threadId);
     await this.client.call("markAsRead", (projects, id) =>
-      projects.markMessageRead({ path: { id, messageId } })
+      projects.markSpaceRead({ path: { id, spaceId } })
     );
   }
 
@@ -432,12 +445,17 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   }
 
   /**
-   * Routes `message.received` into the Chat SDK: reactions, edits, and deletes
-   * to their own handlers, everything else as a message. Other events are ignored.
+   * Routes inbound Messages into the Chat SDK: `message.received` as a message
+   * or an added reaction, `message.updated` as an edit, and `message.deleted`
+   * as a deletion or a removed reaction. Other events, and the Agents' own
+   * Messages, are ignored.
    */
   private routeEvent(event: PhotonEvent, options?: WebhookOptions): void {
     const raw = event.data?.object;
-    if (event.type !== "message.received" || !raw) {
+    if (
+      !(raw && MESSAGE_EVENTS.has(event.type as string)) ||
+      raw.status !== "received"
+    ) {
       return;
     }
     const threadId = this.threadIdOf(raw);
@@ -448,11 +466,13 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       return;
     }
     const { content, parentMessageId } = raw;
+    const deleted = event.type === "message.deleted";
+    // A removed reaction is the deletion of the reaction's own Message.
     if (parentMessageId && content.type === "reaction") {
       this.chat?.processReaction(
         {
           adapter: this,
-          added: true,
+          added: !deleted,
           emoji: defaultEmojiResolver.fromGChat(content.reaction as string),
           rawEmoji: content.reaction as string,
           messageId: parentMessageId,
@@ -464,7 +484,71 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       );
       return;
     }
-    if (parentMessageId && content.type === "message.update") {
+    if (deleted) {
+      this.chat?.processMessageDeleted(
+        {
+          adapter: this,
+          channelId: this.channelIdFromThreadId(threadId),
+          threadId,
+          messageId: raw.id,
+          deletedAt: new Date(raw.deletedAt as string),
+          raw,
+        },
+        options
+      );
+      return;
+    }
+    if (
+      parentMessageId &&
+      this.routeLegacyAction(raw, parentMessageId, threadId, options)
+    ) {
+      return;
+    }
+    const parts = readContent(content);
+    if (!(parts.text || parts.attachmentIds.length)) {
+      return;
+    }
+    if (event.type === "message.updated") {
+      this.chat?.processMessageUpdated(
+        {
+          adapter: this,
+          threadId,
+          message: async () => {
+            const message = await toChatMessage(
+              this.client,
+              raw,
+              threadId,
+              parts
+            );
+            message.metadata.edited = true;
+            message.metadata.editedAt = new Date(raw.updatedAt as string);
+            return message;
+          },
+        },
+        options
+      );
+      return;
+    }
+    traceInbound(raw, options, (tracedOptions) =>
+      this.chat?.processMessage(
+        this,
+        threadId,
+        () => toChatMessage(this.client, raw, threadId, parts),
+        tracedOptions
+      )
+    );
+  }
+
+  // Where Photon still sends an edit or a deletion as message.received content,
+  // that content names the original Message in parentMessageId.
+  private routeLegacyAction(
+    raw: PhotonMessage,
+    parentMessageId: string,
+    threadId: string,
+    options?: WebhookOptions
+  ): boolean {
+    const { content } = raw;
+    if (content.type === "message.update") {
       const updated = content.content as PhotonContent;
       this.chat?.processMessageUpdated(
         {
@@ -484,25 +568,14 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
         },
         options
       );
-      return;
+      return true;
     }
-    if (parentMessageId && content.type === "message.delete") {
+    if (content.type === "message.delete") {
       const routed = this.routeDelete(raw, parentMessageId, threadId, options);
       options?.waitUntil?.(routed);
-      return;
+      return true;
     }
-    const parts = readContent(content);
-    if (!(parts.text || parts.attachmentIds.length)) {
-      return;
-    }
-    traceInbound(raw, options, (tracedOptions) =>
-      this.chat?.processMessage(
-        this,
-        threadId,
-        () => toChatMessage(this.client, raw, threadId, parts),
-        tracedOptions
-      )
-    );
+    return false;
   }
 
   // A removed reaction arrives as the deletion of the reaction's own Message,
