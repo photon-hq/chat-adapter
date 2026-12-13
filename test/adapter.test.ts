@@ -1,7 +1,15 @@
 import { createHmac } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
-import type { ChatInstance, Message } from "chat";
-import { emoji, NotImplementedError, paragraph, root, text } from "chat";
+import type { ChatInstance, Message, WebhookOptions } from "chat";
+import {
+  ConsoleLogger,
+  emoji,
+  NotImplementedError,
+  paragraph,
+  root,
+  text,
+} from "chat";
 import { describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 
@@ -164,6 +172,38 @@ async function receive(request: Request, ...responses: Response[]) {
   });
   await Promise.all(tasks);
   return adapter;
+}
+
+/** Stands in for a Chat SDK process call whose handler throws once released, logging and tracking it as the SDK does. */
+function throwingHandler() {
+  let release!: () => void;
+  // oxlint-disable-next-line promise/avoid-new -- controlled test synchronization
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const run = (_event: unknown, options?: WebhookOptions) => {
+    const task = released.then(() => {
+      throw new Error("handler-rejected");
+    });
+    const tracked = task.catch(() => {});
+    options?.waitUntil?.(tracked);
+    return task;
+  };
+  return { release, run };
+}
+
+/** Collects the reasons of unhandled rejections raised while `run` executes and one macrotask after it. */
+async function unhandledRejections(run: () => Promise<void>) {
+  const reasons: unknown[] = [];
+  const listener = (reason: unknown) => reasons.push(reason);
+  process.on("unhandledRejection", listener);
+  try {
+    await run();
+    await delay(10);
+  } finally {
+    process.off("unhandledRejection", listener);
+  }
+  return reasons;
 }
 
 function call(index: number) {
@@ -370,6 +410,111 @@ describe("handleWebhook", () => {
     );
     expect(processReaction).not.toHaveBeenCalled();
   });
+
+  it("logs a failed legacy delete lookup without dispatching or rejecting", async () => {
+    const logger = new ConsoleLogger("silent");
+    const error = vi.spyOn(logger, "error");
+    const adapter = await setup({ logger });
+    fetchMock.mockResolvedValueOnce(json({ code: "NOT_FOUND" }, 404));
+    const tasks: Promise<unknown>[] = [];
+    const response = await adapter.handleWebhook(
+      inbound({ content: { type: "message.delete" } }),
+      { waitUntil: (task) => tasks.push(task) }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(Promise.all(tasks)).resolves.toStrictEqual([undefined]);
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      "Photon delete could not be routed",
+      {
+        messageId: received.id,
+        error: expect.stringContaining("404 NOT_FOUND"),
+      }
+    );
+    expect([
+      ...processMessageDeleted.mock.calls,
+      ...processReaction.mock.calls,
+      ...processMessage.mock.calls,
+      ...processMessageUpdated.mock.calls,
+    ]).toStrictEqual([]);
+  });
+
+  describe.each([
+    {
+      target: "message",
+      deletedId: ORIGINAL,
+      deleted: () => json({ ...received, id: ORIGINAL }),
+      handler: () => processMessageDeleted,
+    },
+    {
+      target: "reaction",
+      deletedId: "pho_msg_00000000000000000000000006",
+      deleted: () =>
+        json({
+          ...received,
+          id: "pho_msg_00000000000000000000000006",
+          parentMessageId: ORIGINAL,
+          content: { type: "reaction", reaction: "❤️" },
+        }),
+      handler: () => processReaction,
+    },
+  ])(
+    "when the handler for a deleted $target throws",
+    ({ deletedId, deleted, handler }) => {
+      const deletion = () =>
+        inbound({
+          parentMessageId: deletedId,
+          content: { type: "message.delete" },
+        });
+
+      it("acknowledges the webhook without an unhandled rejection", async () => {
+        const reasons = await unhandledRejections(async () => {
+          const adapter = await setup();
+          fetchMock.mockResolvedValueOnce(deleted());
+          const { release, run } = throwingHandler();
+          handler().mockImplementation(run);
+          const response = await adapter.handleWebhook(deletion());
+          expect(response.status).toBe(200);
+          await vi.waitFor(() => expect(handler()).toHaveBeenCalledOnce());
+          release();
+        });
+        expect(reasons).toStrictEqual([]);
+      });
+
+      it("hands waitUntil only tasks that fulfil once the handler finishes", async () => {
+        const tasks: Promise<unknown>[] = [];
+        let results: PromiseSettledResult<unknown>[] = [];
+        const reasons = await unhandledRejections(async () => {
+          const adapter = await setup();
+          fetchMock.mockResolvedValueOnce(deleted());
+          const { release, run } = throwingHandler();
+          handler().mockImplementation(run);
+          const response = await adapter.handleWebhook(deletion(), {
+            waitUntil: (task) => tasks.push(task),
+          });
+          expect(response.status).toBe(200);
+          await vi.waitFor(() => expect(handler()).toHaveBeenCalledOnce());
+          let settled = 0;
+          const all = Promise.allSettled(
+            tasks.map((task) =>
+              task.finally(() => {
+                settled += 1;
+              })
+            )
+          );
+          await delay(10);
+          expect(settled).toBe(0);
+          release();
+          results = await all;
+        });
+        expect(reasons).toStrictEqual([]);
+        expect(tasks).toHaveLength(2);
+        expect(results).toStrictEqual(
+          tasks.map(() => ({ status: "fulfilled", value: undefined }))
+        );
+      });
+    }
+  );
 
   it("routes message.updated as the edited Message", async () => {
     await receive(
