@@ -579,7 +579,8 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   }
 
   // A removed reaction arrives as the deletion of the reaction's own Message,
-  // so the deleted Message decides which handler hears about it.
+  // so the deleted Message decides which handler hears about it. The Chat SDK
+  // logs a failing handler itself, so its rejection ends here.
   private async routeDelete(
     raw: PhotonMessage,
     deletedId: string,
@@ -601,7 +602,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       return;
     }
     if (deleted.content.type === "reaction" && deleted.parentMessageId) {
-      await this.chat?.processReaction(
+      const removal = this.chat?.processReaction(
         {
           adapter: this,
           added: false,
@@ -616,9 +617,10 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
         },
         options
       );
+      await Promise.allSettled([removal]);
       return;
     }
-    await this.chat?.processMessageDeleted(
+    const deletion = this.chat?.processMessageDeleted(
       {
         adapter: this,
         channelId: this.channelIdFromThreadId(threadId),
@@ -629,6 +631,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       },
       options
     );
+    await Promise.allSettled([deletion]);
   }
 
   private threadIdOf(raw: PhotonMessage): string | undefined {
