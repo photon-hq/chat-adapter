@@ -1,4 +1,8 @@
-import { verifyWebhook, WebhookVerificationError } from "@photon-ai/api";
+import {
+  EventDecodeError,
+  verifyWebhook,
+  WebhookVerificationError,
+} from "@photon-ai/api";
 
 /**
  * Verifies a Standard Webhooks signature over the exact request bytes. Returns
@@ -17,7 +21,10 @@ export function verifyWebhookSignature(
     if (error instanceof WebhookVerificationError) {
       return;
     }
-    throw error;
+    // Thrown only after the signature verified, for a body that isn't a JSON event; the caller answers that itself.
+    if (!(error instanceof EventDecodeError)) {
+      throw error;
+    }
   }
   return headers.get("webhook-id") ?? undefined;
 }

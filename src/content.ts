@@ -1,5 +1,5 @@
 import { cardToFallbackText, extractCard } from "@chat-adapter/shared";
-import type { SendTextContent } from "@photon-ai/api";
+import type { SendTextContent } from "@photon-ai/api/2026-07-01";
 import type { AdapterPostableMessage, Attachment, Root } from "chat";
 import { parseMarkdown, stringifyMarkdown } from "chat";
 
