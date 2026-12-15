@@ -1,11 +1,12 @@
 import { AdapterError } from "@chat-adapter/shared";
-import { ApiError, Photon } from "@photon-ai/api";
-import type { Attachment } from "@photon-ai/api";
+import { ApiError, ApiVersionError } from "@photon-ai/api";
+import { Photon } from "@photon-ai/api/2026-07-01";
+import type { Attachment } from "@photon-ai/api/2026-07-01";
 import type { FileUpload } from "chat";
 import { NotImplementedError } from "chat";
 import { lookup } from "mime-types";
 
-import { API_VERSION, NAME } from "./constants";
+import { NAME } from "./constants";
 
 export interface PhotonApiOptions {
   apiKey: string;
@@ -25,10 +26,7 @@ export class PhotonClient {
       baseUrl: options.baseUrl,
       // Looked up per call, so a fetch patched in after construction (tracing, mocks) still applies.
       fetch: (input, init) => fetch(input, init),
-      headers: {
-        authorization: `Bearer ${options.apiKey}`,
-        "Photon-Version": API_VERSION,
-      },
+      headers: { authorization: `Bearer ${options.apiKey}` },
       // The adapter records its own spans; the SDK's would add a second send span to each post and one to every edit, delete and reaction.
       telemetry: false,
       // One limit covers every call, and an attempt includes its upload or download.
@@ -46,15 +44,17 @@ export class PhotonClient {
         await run(this.photon.projects, this.options.projectId)
       ) as T;
     } catch (error) {
-      if (!(error instanceof ApiError)) {
+      // The SDK raises a rejected API date as an ApiVersionError caused by the API's answer.
+      const failure = error instanceof ApiVersionError ? error.cause : error;
+      if (!(failure instanceof ApiError)) {
         throw error;
       }
-      const problem = (error.body ?? {}) as {
+      const problem = (failure.body ?? {}) as {
         code?: string;
         detail?: string;
         title?: string;
       };
-      const detail = problem.detail ?? problem.title ?? error.message;
+      const detail = problem.detail ?? problem.title ?? failure.message;
       if (
         problem.code === "UNSUPPORTED_CONTENT" ||
         problem.code === "OPERATION_UNAVAILABLE"
@@ -62,7 +62,7 @@ export class PhotonClient {
         throw new NotImplementedError(`${feature}: ${detail}`, feature);
       }
       throw new AdapterError(
-        `${feature} failed with ${error.status}${problem.code ? ` ${problem.code}` : ""}: ${detail}`,
+        `${feature} failed with ${failure.status}${problem.code ? ` ${problem.code}` : ""}: ${detail}`,
         NAME,
         problem.code
       );

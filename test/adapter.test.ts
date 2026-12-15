@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { AdapterError } from "@chat-adapter/shared";
 import type { ChatInstance, Message, WebhookOptions } from "chat";
 import {
   ConsoleLogger,
@@ -74,9 +75,9 @@ const received: PhotonMessage = {
 
 function signedRequest(
   event: unknown,
-  id = "pho_evt_00000000000000000000000001"
+  id = "pho_evt_00000000000000000000000001",
+  body = JSON.stringify(event)
 ) {
-  const body = JSON.stringify(event);
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac("sha256", Buffer.alloc(32, 7))
     .update(`${id}.${timestamp}.${body}`)
@@ -304,6 +305,15 @@ describe("handleWebhook", () => {
       signedRequest(event, "pho_evt_00000000000000000000000009")
     );
     expect(response.status).toBe(401);
+  });
+
+  it("answers 400 to a signed body that is not JSON", async () => {
+    const adapter = await setup();
+    const response = await adapter.handleWebhook(
+      signedRequest(undefined, undefined, "not json")
+    );
+    expect(response.status).toBe(400);
+    expect(processMessage).not.toHaveBeenCalled();
   });
 
   it("acknowledges other events without routing them", async () => {
@@ -744,6 +754,30 @@ describe("sending", () => {
         "thumbs_up"
       )
     ).rejects.toBeInstanceOf(NotImplementedError);
+  });
+
+  it("raises an AdapterError when Photon has retired the API date", async () => {
+    const adapter = await setup();
+    fetchMock.mockResolvedValueOnce(
+      json(
+        {
+          type: "https://photon.codes/docs/problems/retired-api-version",
+          code: "RETIRED_API_VERSION",
+          status: 410,
+          title: "Retired API Version",
+          detail: "API version 2026-07-01 is retired",
+          supportedVersions: ["2027-01-01"],
+        },
+        410
+      )
+    );
+    const failure = adapter.fetchThread(THREAD);
+    await expect(failure).rejects.toBeInstanceOf(AdapterError);
+    await expect(failure).rejects.toMatchObject({
+      code: "RETIRED_API_VERSION",
+      message:
+        "fetchThread failed with 410 RETIRED_API_VERSION: API version 2026-07-01 is retired",
+    });
   });
 
   it("opens a DM from the configured Agent", async () => {

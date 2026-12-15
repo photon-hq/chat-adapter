@@ -3,7 +3,7 @@ import {
   extractFiles,
   ValidationError,
 } from "@chat-adapter/shared";
-import type { SendContent } from "@photon-ai/api";
+import type { SendContent } from "@photon-ai/api/2026-07-01";
 import type {
   Adapter,
   AdapterPostableMessage,

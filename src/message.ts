@@ -1,4 +1,4 @@
-import type { Attachment as PhotonAttachment } from "@photon-ai/api";
+import type { Attachment as PhotonAttachment } from "@photon-ai/api/2026-07-01";
 import type { Attachment, Author } from "chat";
 import {
   Message,
