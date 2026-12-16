@@ -37,7 +37,7 @@ export class PhotonClient {
   /** Runs one SDK call on the project and returns the response as the API sent it. */
   async call<T>(
     feature: string,
-    run: (projects: Photon["projects"], id: string) => Promise<unknown>
+    run: (projects: Photon["projects"], projectId: string) => Promise<unknown>
   ): Promise<T> {
     try {
       return unwrap(
@@ -80,9 +80,9 @@ export class PhotonClient {
       ?.trim();
     const attachment = await this.call<Attachment>(
       "postMessage",
-      (projects, id) =>
+      (projects, projectId) =>
         projects.uploadAttachment({
-          path: { id },
+          path: { projectId },
           body: new File([file.data as BlobPart], file.filename, { type }),
         })
     );
@@ -90,8 +90,10 @@ export class PhotonClient {
   }
 
   async download(attachmentId: string): Promise<Buffer> {
-    const content = await this.call<Blob>("fetchAttachment", (projects, id) =>
-      projects.downloadAttachment({ path: { id, attachmentId } })
+    const content = await this.call<Blob>(
+      "fetchAttachment",
+      (projects, projectId) =>
+        projects.downloadAttachment({ path: { projectId, attachmentId } })
     );
     return Buffer.from(await content.arrayBuffer());
   }

@@ -26,7 +26,7 @@ export async function toChatMessage(
       client
         .call<PhotonAttachment>("fetchAttachment", (projects, projectId) =>
           projects.getAttachment({
-            path: { id: projectId, attachmentId: id },
+            path: { projectId, attachmentId: id },
           })
         )
         .then((info) => toAttachment(client, id, info))
