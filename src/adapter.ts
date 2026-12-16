@@ -281,8 +281,8 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   }
 
   async deleteMessage(_threadId: string, messageId: string): Promise<void> {
-    await this.client.call("deleteMessage", (projects, id) =>
-      projects.deleteMessage({ path: { id, messageId } })
+    await this.client.call("deleteMessage", (projects, projectId) =>
+      projects.deleteMessage({ path: { projectId, messageId } })
     );
   }
 
@@ -317,13 +317,13 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     }
     const { platform } = await this.client.call<PhotonUser>(
       "openDM",
-      (projects, id) => projects.getUser({ path: { id, userId } })
+      (projects, projectId) => projects.getUser({ path: { projectId, userId } })
     );
     const space = await this.client.call<PhotonSpace | undefined>(
       "openDM",
-      (projects, id) =>
+      (projects, projectId) =>
         projects.createOrGetSpace({
-          path: { id },
+          path: { projectId },
           body: { participantIds: [agentUserId, userId], platform },
         })
     );
@@ -345,9 +345,9 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   async startTyping(threadId: string): Promise<void> {
     const { spaceId, agentUserId } = this.decodeThreadId(threadId);
     await this.client
-      .call("startTyping", (projects, id) =>
+      .call("startTyping", (projects, projectId) =>
         projects.sendMessage({
-          path: { id },
+          path: { projectId },
           body: {
             spaceId,
             senderId: agentUserId,
@@ -365,8 +365,8 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   // Photon's read state is per Space: everything received in it so far counts as read.
   async markAsRead(threadId: string, _messageId: string): Promise<void> {
     const { spaceId } = this.decodeThreadId(threadId);
-    await this.client.call("markAsRead", (projects, id) =>
-      projects.markSpaceRead({ path: { id, spaceId } })
+    await this.client.call("markAsRead", (projects, projectId) =>
+      projects.markSpaceRead({ path: { projectId, spaceId } })
     );
   }
 
@@ -379,9 +379,9 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     const page = await this.client.call<{
       items: PhotonMessage[];
       nextPageToken?: string;
-    }>("fetchMessages", (projects, id) =>
+    }>("fetchMessages", (projects, projectId) =>
       projects.listMessages({
-        path: { id },
+        path: { projectId },
         query: {
           spaceId,
           perspectiveUserId: agentUserId,
@@ -409,7 +409,8 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     const { spaceId } = this.decodeThreadId(threadId);
     const space = await this.client.call<PhotonSpace>(
       "fetchThread",
-      (projects, id) => projects.getSpace({ path: { id, spaceId } })
+      (projects, projectId) =>
+        projects.getSpace({ path: { projectId, spaceId } })
     );
     return {
       id: threadId,
@@ -591,8 +592,8 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     try {
       deleted = await this.client.call<PhotonMessage>(
         "handleWebhook",
-        (projects, id) =>
-          projects.getMessage({ path: { id, messageId: deletedId } })
+        (projects, projectId) =>
+          projects.getMessage({ path: { projectId, messageId: deletedId } })
       );
     } catch (error) {
       this.logger?.error("Photon delete could not be routed", {
@@ -655,9 +656,9 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     const post = async (): Promise<RawMessage<PhotonMessage>> => {
       const raw = await this.client.call<PhotonMessage>(
         feature,
-        (projects, id) =>
+        (projects, projectId) =>
           projects.sendMessage({
-            path: { id },
+            path: { projectId },
             body: { spaceId, senderId: agentUserId, content, parentMessageId },
           })
       );

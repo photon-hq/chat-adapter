@@ -834,6 +834,24 @@ describe("sending", () => {
       `/v1/projects/${PROJECT}/spaces/${SPACE}/read`,
     ]);
   });
+
+  it("reads the thread's Space and downloads attachments within the project", async () => {
+    const adapter = await setup();
+    fetchMock
+      .mockResolvedValueOnce(json({ ...received.space }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3])));
+    await expect(adapter.fetchThread(THREAD)).resolves.toMatchObject({
+      isDM: true,
+    });
+    const [attachment] = adapter.parseMessage(received).attachments;
+    await expect(attachment?.fetchData?.()).resolves.toStrictEqual(
+      Buffer.from([1, 2, 3])
+    );
+    expect([call(0).url.pathname, call(1).url.pathname]).toStrictEqual([
+      `/v1/projects/${PROJECT}/spaces/${SPACE}`,
+      `/v1/projects/${PROJECT}/attachments/${ATTACHMENT}/content`,
+    ]);
+  });
 });
 
 describe("startTyping", () => {
