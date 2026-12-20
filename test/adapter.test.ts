@@ -217,6 +217,14 @@ function call(index: number) {
   };
 }
 
+/** Every call the adapter made into the Chat SDK's process functions. */
+const routed = () => [
+  ...processReaction.mock.calls,
+  ...processMessage.mock.calls,
+  ...processMessageUpdated.mock.calls,
+  ...processMessageDeleted.mock.calls,
+];
+
 describe("handleWebhook", () => {
   const event = {
     id: "pho_evt_00000000000000000000000001",
@@ -353,6 +361,39 @@ describe("handleWebhook", () => {
       expect.anything()
     );
     expect(processMessage).not.toHaveBeenCalled();
+  });
+
+  it("skips image reactions, which have no emoji", async () => {
+    const image = { type: "reaction", kind: "image", attachmentId: ATTACHMENT };
+    const reaction = "pho_msg_00000000000000000000000006";
+
+    await receive(inbound({ content: image }));
+    expect(routed()).toStrictEqual([]);
+    await receive(
+      inbound(
+        {
+          id: reaction,
+          content: image,
+          deletedAt: "2026-11-04T10:05:00.000Z",
+        },
+        "message.deleted"
+      )
+    );
+    expect(routed()).toStrictEqual([]);
+    await receive(
+      inbound({
+        parentMessageId: reaction,
+        content: { type: "message.delete" },
+      }),
+      json({
+        ...received,
+        id: reaction,
+        parentMessageId: ORIGINAL,
+        content: image,
+      })
+    );
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(routed()).toStrictEqual([]);
   });
 
   it("routes an inbound edit as the updated original Message", async () => {
@@ -1035,6 +1076,31 @@ describe("parseMessage", () => {
     expect(plain.formatted).toStrictEqual(
       root([paragraph([text("2*3*4 = 24")])])
     );
+  });
+
+  it("reads XML text and captions as their plain text", async () => {
+    const adapter = await setup();
+    const xml = adapter.parseMessage({
+      ...received,
+      content: {
+        type: "text",
+        format: "xml",
+        text: `<mention handle="+12025550101" user="${AGENT}">@mybot</mention> <effect name="big"><u>check</u></effect> this &amp; reply &lt;3 &#x1F44D; &amp;lt;`,
+      },
+    });
+    const caption = adapter.parseMessage({
+      ...received,
+      content: {
+        type: "attachment",
+        attachmentId: ATTACHMENT,
+        metadata: { caption: { format: "xml", text: "<u>Look</u>" } },
+      },
+    });
+
+    const plain = "@mybot check this & reply <3 👍 &lt;";
+    expect(xml.text).toBe(plain);
+    expect(xml.formatted).toStrictEqual(root([paragraph([text(plain)])]));
+    expect(caption.text).toBe("Look");
   });
 });
 
