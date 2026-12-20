@@ -470,12 +470,16 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     const deleted = event.type === "message.deleted";
     // A removed reaction is the deletion of the reaction's own Message.
     if (parentMessageId && content.type === "reaction") {
+      // An image reaction has no emoji to name it by, so it is not routed.
+      if (typeof content.reaction !== "string") {
+        return;
+      }
       this.chat?.processReaction(
         {
           adapter: this,
           added: !deleted,
-          emoji: defaultEmojiResolver.fromGChat(content.reaction as string),
-          rawEmoji: content.reaction as string,
+          emoji: defaultEmojiResolver.fromGChat(content.reaction),
+          rawEmoji: content.reaction,
           messageId: parentMessageId,
           threadId,
           user: toAuthor(raw),
@@ -603,14 +607,17 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       return;
     }
     if (deleted.content.type === "reaction" && deleted.parentMessageId) {
+      const { reaction } = deleted.content;
+      // An image reaction has no emoji to name it by, so it is not routed.
+      if (typeof reaction !== "string") {
+        return;
+      }
       const removal = this.chat?.processReaction(
         {
           adapter: this,
           added: false,
-          emoji: defaultEmojiResolver.fromGChat(
-            deleted.content.reaction as string
-          ),
-          rawEmoji: deleted.content.reaction as string,
+          emoji: defaultEmojiResolver.fromGChat(reaction),
+          rawEmoji: reaction,
           messageId: deleted.parentMessageId,
           threadId,
           user: toAuthor(raw),

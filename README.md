@@ -140,7 +140,7 @@ Message authors use the sender's handle, or its user ID when a fallback user sna
 | `delete` | Photon's delete operation, where the platform supports it |
 | `addReaction` | `reaction`, where the platform supports it |
 | `openDM` | The direct Space between `agentUserId` and the user, created if needed |
-| `onReaction` | Inbound `reaction` Messages, and removals (`message.deleted` for a reaction Message, or a `message.delete` of one) |
+| `onReaction` | Inbound `reaction` Messages, and removals (`message.deleted` for a reaction Message, or a `message.delete` of one). Image reactions have no emoji and are skipped |
 | `onMessageUpdated` / `onMessageDeleted` | `message.updated` / `message.deleted` for an inbound Message, or inbound `message.update` / `message.delete` content, carrying the original Message's ID |
 | `startTyping` | `typing` content; a no-op where the platform has none |
 | `fetchMessages` | Space history, paginated |
@@ -151,6 +151,8 @@ Message authors use the sender's handle, or its user ID when a fallback user sna
 Platforms differ: when one doesn't support an operation, Photon refuses it and the adapter throws Chat SDK's `NotImplementedError`.
 
 Markdown goes to Photon as Markdown, and each platform renders what it can (SMS gets plain text). Raw HTML in Markdown is dropped, because Photon rejects it.
+
+Received Markdown is parsed. iMessage text with a mention, a text effect, or underline arrives as `xml`; the adapter keeps its plain text, without the tags.
 
 ## Not supported yet
 

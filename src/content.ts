@@ -16,20 +16,13 @@ export interface ContentParts {
 export function readContent(content: PhotonContent): ContentParts {
   switch (content.type) {
     case "text": {
-      return {
-        text: content.text as string,
-        markdown: content.format === "markdown",
-        attachmentIds: [],
-      };
+      return { ...readText(content), attachmentIds: [] };
     }
     case "attachment":
     case "voice": {
-      const caption = (
-        content.metadata as { caption?: { format?: string; text?: string } }
-      )?.caption;
+      const caption = (content.metadata as { caption?: TextFields })?.caption;
       return {
-        text: caption?.text ?? "",
-        markdown: caption?.format === "markdown",
+        ...readText(caption ?? {}),
         attachmentIds: [content.attachmentId as string],
       };
     }
@@ -48,6 +41,38 @@ export function readContent(content: PhotonContent): ContentParts {
       return { text: "", markdown: false, attachmentIds: [] };
     }
   }
+}
+
+type TextFields = Record<string, unknown>;
+
+// iMessage text with a mention, an effect or underline arrives as XML; the Chat SDK gets its plain text.
+function readText({ format, text = "" }: TextFields) {
+  return format === "xml"
+    ? { text: fromXml(text as string), markdown: false }
+    : { text: text as string, markdown: format === "markdown" };
+}
+
+const XML_TAG = /<(?:[^"'>]|"[^"]*"|'[^']*')*>/gu;
+const XML_ENTITY =
+  /&(?:#(?<code>x[\dA-Fa-f]+|\d+)|(?<name>amp|apos|gt|lt|quot));/gu;
+const XML_NAMED: Record<string, string> = {
+  amp: "&",
+  apos: "'",
+  gt: ">",
+  lt: "<",
+  quot: '"',
+};
+
+function fromXml(xml: string): string {
+  return xml
+    .replaceAll(XML_TAG, "")
+    .replaceAll(XML_ENTITY, (entity, code?: string, name?: string) => {
+      if (name) {
+        return XML_NAMED[name] as string;
+      }
+      const point = Number(`0${code}`);
+      return point <= 0x10_ff_ff ? String.fromCodePoint(point) : entity;
+    });
 }
 
 /** Turns a Chat SDK message into Photon text content, or nothing when it has no text. */
