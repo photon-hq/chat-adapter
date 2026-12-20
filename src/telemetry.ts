@@ -1,6 +1,5 @@
 import type { Span } from "@opentelemetry/api";
 import { SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
-import type { WebhookOptions } from "chat";
 
 import { NAME } from "./constants";
 import type { PhotonMessage } from "./types";
@@ -9,8 +8,7 @@ const tracer = () => trace.getTracer("@photon-ai/chat-adapter");
 
 export function traceInbound(
   raw: PhotonMessage,
-  options: WebhookOptions | undefined,
-  run: (options?: WebhookOptions) => Promise<void> | void
+  run: () => Promise<void>
 ): Promise<void> {
   return tracer().startActiveSpan(
     "photon.message process",
@@ -28,28 +26,14 @@ export function traceInbound(
           : {}),
       },
     },
-    (span) => {
-      let settled = Promise.resolve();
-      const tracedOptions = options?.waitUntil
-        ? {
-            ...options,
-            waitUntil: (task: Promise<unknown>) =>
-              options.waitUntil?.(task.finally(() => settled)),
-          }
-        : options;
-
+    async (span) => {
       try {
-        const result = run(tracedOptions);
-        if (!result) {
-          span.end();
-          return settled;
-        }
-        settled = finishInbound(span, result);
-        return settled;
+        await run();
       } catch (error) {
         recordSpanError(span, error);
-        span.end();
         throw error;
+      } finally {
+        span.end();
       }
     }
   );
@@ -85,16 +69,6 @@ export function traceOutbound<T extends { id: string }>(
       }
     }
   );
-}
-
-async function finishInbound(span: Span, task: Promise<void>): Promise<void> {
-  try {
-    await task;
-  } catch (error) {
-    recordSpanError(span, error);
-  } finally {
-    span.end();
-  }
 }
 
 function recordSpanError(span: Span, error: unknown): void {

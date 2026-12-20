@@ -265,6 +265,46 @@ describe("OpenTelemetry instrumentation", () => {
     expect(exporter.getFinishedSpans()).toStrictEqual([]);
   });
 
+  it("leaves dedupe off when the caller passes deduplicate: false", async () => {
+    const { chat } = createBot();
+    let handled = 0;
+    chat.onDirectMessage(() => {
+      handled += 1;
+    });
+    const redeliver = async () => {
+      const tasks: Promise<unknown>[] = [];
+      await chat.webhooks.photon(signedWebhook(), {
+        deduplicate: false,
+        waitUntil: (task) => tasks.push(task),
+      });
+      await Promise.all(tasks);
+    };
+
+    await redeliver();
+    await redeliver();
+
+    expect(handled).toBe(2);
+  });
+
+  it("rejects the one registered task when a handler fails and propagateHandlerErrors is set", async () => {
+    const { chat } = createBot();
+    chat.onDirectMessage(() => {
+      throw new Error("handler-failed");
+    });
+    const tasks: Promise<unknown>[] = [];
+
+    await chat.webhooks.photon(signedWebhook(), {
+      propagateHandlerErrors: true,
+      waitUntil: (task) => tasks.push(task),
+    });
+    const settled = await Promise.allSettled(tasks);
+
+    expect(settled.map((r) => r.status)).toStrictEqual(["rejected"]);
+    expect(exporter.getFinishedSpans().map((s) => s.status.code)).toStrictEqual(
+      [SpanStatusCode.ERROR]
+    );
+  });
+
   it("ends the inbound span after async handler work even without options.waitUntil", async () => {
     const { chat } = createBot();
     const controller = new AbortController();

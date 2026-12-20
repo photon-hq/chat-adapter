@@ -558,14 +558,18 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       (chat as { _dedupeTtlMs?: number })._dedupeTtlMs ?? DEDUPE_TTL_MS;
     const run = async () => {
       // The SDK's own dedupe key, so versions before and after this one share claims.
-      const first = await chat
-        .getState()
-        .setIfNotExists(`dedupe:${NAME}:${raw.id}`, true, ttlMs);
+      const first =
+        options?.deduplicate === false ||
+        (await chat
+          .getState()
+          .setIfNotExists(`dedupe:${NAME}:${raw.id}`, true, ttlMs));
       if (first) {
-        await traceInbound(raw, options, (tracedOptions) =>
+        // The returned task already covers the handler, so the SDK registers no second one.
+        await traceInbound(raw, () =>
           chat.processMessage(this, threadId, message, {
-            ...tracedOptions,
+            ...options,
             deduplicate: false,
+            waitUntil: undefined,
           })
         );
       }
@@ -575,7 +579,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       try {
         await task;
       } catch (error) {
-        this.logger?.error("Photon message dedupe failed", {
+        this.logger?.error("Photon message processing failed", {
           messageId: raw.id,
           error,
         });
