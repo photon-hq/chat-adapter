@@ -153,6 +153,7 @@ async function setup(config: PhotonAdapterConfig = {}) {
       },
     }),
     getUserName: () => "mybot",
+    getState: () => ({ setIfNotExists: () => Promise.resolve(true) }),
     processMessage,
     processReaction,
     processMessageUpdated,
@@ -246,14 +247,18 @@ describe("handleWebhook", () => {
       })
     );
 
-    const response = await adapter.handleWebhook(signedRequest(event));
+    const tasks: Promise<unknown>[] = [];
+    const response = await adapter.handleWebhook(signedRequest(event), {
+      waitUntil: (task) => tasks.push(task),
+    });
+    await Promise.all(tasks);
 
     expect(response.status).toBe(200);
     expect(processMessage).toHaveBeenCalledExactlyOnceWith(
       adapter,
       THREAD,
       expect.any(Function),
-      undefined
+      expect.objectContaining({ deduplicate: false })
     );
     expect(adapter.isDM(THREAD)).toBeTruthy();
 
@@ -287,7 +292,11 @@ describe("handleWebhook", () => {
       json({ code: "UPSTREAM_UNAVAILABLE" }, 503)
     );
 
-    await adapter.handleWebhook(signedRequest(event));
+    const tasks: Promise<unknown>[] = [];
+    await adapter.handleWebhook(signedRequest(event), {
+      waitUntil: (task) => tasks.push(task),
+    });
+    await Promise.all(tasks);
 
     const factory = processMessage.mock.calls[0]?.[2] as () => Promise<Message>;
     await expect(factory()).resolves.toMatchObject({

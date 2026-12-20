@@ -27,7 +27,7 @@ import {
 } from "chat";
 
 import { PhotonClient } from "./client";
-import { NAME } from "./constants";
+import { DEDUPE_TTL_MS, NAME } from "./constants";
 import { readContent, toTextContent } from "./content";
 import { listenForEvents } from "./gateway";
 import {
@@ -534,14 +534,58 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       );
       return;
     }
-    traceInbound(raw, options, (tracedOptions) =>
-      this.chat?.processMessage(
-        this,
-        threadId,
-        () => toChatMessage(this.client, raw, threadId, parts),
-        tracedOptions
-      )
+    this.processOnce(
+      raw,
+      threadId,
+      () => toChatMessage(this.client, raw, threadId, parts),
+      options
     );
+  }
+
+  // Claims the Message before tracing it, so a redelivery records no second process span.
+  private processOnce(
+    raw: PhotonMessage,
+    threadId: string,
+    message: () => Promise<Message>,
+    options?: WebhookOptions
+  ): void {
+    const { chat } = this;
+    if (!chat) {
+      return;
+    }
+    // shortcut: reads the Chat SDK's private dedupeTtlMs (a test pins it), switch to a public accessor once the SDK has one.
+    const ttlMs =
+      (chat as { _dedupeTtlMs?: number })._dedupeTtlMs ?? DEDUPE_TTL_MS;
+    const run = async () => {
+      // The SDK's own dedupe key, so versions before and after this one share claims.
+      const first =
+        options?.deduplicate === false ||
+        (await chat
+          .getState()
+          .setIfNotExists(`dedupe:${NAME}:${raw.id}`, true, ttlMs));
+      if (first) {
+        // The returned task already covers the handler, so the SDK registers no second one.
+        await traceInbound(raw, () =>
+          chat.processMessage(this, threadId, message, {
+            ...options,
+            deduplicate: false,
+            waitUntil: undefined,
+          })
+        );
+      }
+    };
+    const task = run();
+    const tracked = (async () => {
+      try {
+        await task;
+      } catch (error) {
+        this.logger?.error("Photon message processing failed", {
+          messageId: raw.id,
+          error,
+        });
+      }
+    })();
+    options?.waitUntil?.(options.propagateHandlerErrors ? task : tracked);
   }
 
   // Where Photon still sends an edit or a deletion as message.received content,

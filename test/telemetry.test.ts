@@ -67,20 +67,22 @@ function signedWebhook(overrides?: Partial<PhotonMessage>, type?: string) {
   });
 }
 
-function createBot(baseUrl?: string) {
+function createBot(baseUrl?: string, dedupeTtlMs?: number) {
   const adapter = createPhotonAdapter({
     projectId: PROJECT,
     apiKey: "pho_sk_test",
     webhookSecret: `whsec_${KEY.toString("base64")}`,
     baseUrl,
   });
+  const state = createMemoryState();
   const chat = new Chat({
     userName: "photon",
     adapters: { photon: adapter },
-    state: createMemoryState(),
+    state,
     logger: "silent",
+    dedupeTtlMs,
   });
-  return { adapter, chat };
+  return { adapter, chat, state };
 }
 
 async function deliver(
@@ -194,6 +196,115 @@ describe("OpenTelemetry instrumentation", () => {
     ).toStrictEqual([]);
   });
 
+  it("records one process span when the same Message is delivered twice", async () => {
+    const { chat } = createBot();
+    let handled = 0;
+    chat.onDirectMessage(() => {
+      handled += 1;
+    });
+
+    await deliver(chat);
+    await deliver(chat);
+
+    expect(handled).toBe(1);
+    expect(exporter.getFinishedSpans().map((s) => s.name)).toStrictEqual([
+      "photon.message process",
+    ]);
+  });
+
+  it("claims the Chat SDK's dedupe key with its configured TTL", async () => {
+    const { chat, state } = createBot(undefined, 1234);
+    await chat.initialize();
+    const claim = vi.spyOn(state, "setIfNotExists");
+    chat.onDirectMessage(() => {});
+
+    await deliver(chat);
+
+    expect(claim).toHaveBeenCalledWith(
+      `dedupe:photon:${INBOUND_ID}`,
+      true,
+      1234
+    );
+  });
+
+  it("skips a Message the Chat SDK already claimed", async () => {
+    const { chat, state } = createBot();
+    await chat.initialize();
+    await state.setIfNotExists(`dedupe:photon:${INBOUND_ID}`, true);
+    let handled = false;
+    chat.onDirectMessage(() => {
+      handled = true;
+    });
+
+    await deliver(chat);
+
+    expect(handled).toBeFalsy();
+    expect(exporter.getFinishedSpans()).toStrictEqual([]);
+  });
+
+  it("propagates a failed claim only when propagateHandlerErrors is set", async () => {
+    const { chat, state } = createBot();
+    await chat.initialize();
+    vi.spyOn(state, "setIfNotExists").mockRejectedValue(
+      new Error("state-down")
+    );
+    const settle = async (propagateHandlerErrors: boolean) => {
+      const tasks: Promise<unknown>[] = [];
+      await chat.webhooks.photon(signedWebhook(), {
+        propagateHandlerErrors,
+        waitUntil: (task) => tasks.push(task),
+      });
+      return Promise.allSettled(tasks);
+    };
+
+    const propagated = await settle(true);
+    const tracked = await settle(false);
+
+    expect(propagated.map((r) => r.status)).toStrictEqual(["rejected"]);
+    expect(tracked.map((r) => r.status)).toStrictEqual(["fulfilled"]);
+    expect(exporter.getFinishedSpans()).toStrictEqual([]);
+  });
+
+  it("leaves dedupe off when the caller passes deduplicate: false", async () => {
+    const { chat } = createBot();
+    let handled = 0;
+    chat.onDirectMessage(() => {
+      handled += 1;
+    });
+    const redeliver = async () => {
+      const tasks: Promise<unknown>[] = [];
+      await chat.webhooks.photon(signedWebhook(), {
+        deduplicate: false,
+        waitUntil: (task) => tasks.push(task),
+      });
+      await Promise.all(tasks);
+    };
+
+    await redeliver();
+    await redeliver();
+
+    expect(handled).toBe(2);
+  });
+
+  it("rejects the one registered task when a handler fails and propagateHandlerErrors is set", async () => {
+    const { chat } = createBot();
+    chat.onDirectMessage(() => {
+      throw new Error("handler-failed");
+    });
+    const tasks: Promise<unknown>[] = [];
+
+    await chat.webhooks.photon(signedWebhook(), {
+      propagateHandlerErrors: true,
+      waitUntil: (task) => tasks.push(task),
+    });
+    const settled = await Promise.allSettled(tasks);
+
+    expect(settled.map((r) => r.status)).toStrictEqual(["rejected"]);
+    expect(exporter.getFinishedSpans().map((s) => s.status.code)).toStrictEqual(
+      [SpanStatusCode.ERROR]
+    );
+  });
+
   it("ends the inbound span after async handler work even without options.waitUntil", async () => {
     const { chat } = createBot();
     const controller = new AbortController();
@@ -267,6 +378,55 @@ describe("OpenTelemetry instrumentation", () => {
       processSpan?.spanContext().traceId,
       processSpan?.spanContext().spanId,
       OUTBOUND_ID,
+    ]);
+  });
+
+  it("records one process span when the websocket replays a Message", async () => {
+    const http = createServer();
+    const io = new Server(http, {
+      path: `/v1/projects/${PROJECT}/events/ws`,
+      addTrailingSlash: false,
+      transports: ["websocket"],
+    });
+    io.on("connection", (s) =>
+      s.on("subscribe", (_in, ack) => {
+        ack({ ok: true });
+        s.emit("delivery", inboundEvent(), { seq: 1 });
+        s.emit("delivery", inboundEvent(), { seq: 2 });
+      })
+    );
+    http.listen(0);
+    await once(http, "listening");
+
+    const { adapter, chat, state } = createBot(
+      `http://localhost:${(http.address() as AddressInfo).port}`
+    );
+    const saveCursor = vi.spyOn(state, "set");
+    let handled = 0;
+    chat.onDirectMessage(() => {
+      handled += 1;
+    });
+    await chat.initialize();
+
+    const controller = new AbortController();
+    const tasks: Promise<unknown>[] = [];
+    try {
+      await adapter.startGatewayListener(
+        { waitUntil: (t) => tasks.push(t) },
+        Number.POSITIVE_INFINITY,
+        controller.signal
+      );
+      await vi.waitFor(() =>
+        expect(saveCursor).toHaveBeenCalledWith(expect.any(String), 2)
+      );
+      controller.abort();
+      await Promise.all(tasks);
+    } finally {
+      await io.close();
+    }
+    expect(handled).toBe(1);
+    expect(exporter.getFinishedSpans().map((s) => s.name)).toStrictEqual([
+      "photon.message process",
     ]);
   });
 
