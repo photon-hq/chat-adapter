@@ -11,8 +11,8 @@ export function traceInbound(
   raw: PhotonMessage,
   options: WebhookOptions | undefined,
   run: (options?: WebhookOptions) => Promise<void> | void
-): void {
-  tracer().startActiveSpan(
+): Promise<void> {
+  return tracer().startActiveSpan(
     "photon.message process",
     {
       kind: SpanKind.CONSUMER,
@@ -42,9 +42,10 @@ export function traceInbound(
         const result = run(tracedOptions);
         if (!result) {
           span.end();
-          return;
+          return settled;
         }
         settled = finishInbound(span, result);
+        return settled;
       } catch (error) {
         recordSpanError(span, error);
         span.end();

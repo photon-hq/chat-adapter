@@ -194,6 +194,22 @@ describe("OpenTelemetry instrumentation", () => {
     ).toStrictEqual([]);
   });
 
+  it("records one process span when the same Message is delivered twice", async () => {
+    const { chat } = createBot();
+    let handled = 0;
+    chat.onDirectMessage(() => {
+      handled += 1;
+    });
+
+    await deliver(chat);
+    await deliver(chat);
+
+    expect(handled).toBe(1);
+    expect(exporter.getFinishedSpans().map((s) => s.name)).toStrictEqual([
+      "photon.message process",
+    ]);
+  });
+
   it("ends the inbound span after async handler work even without options.waitUntil", async () => {
     const { chat } = createBot();
     const controller = new AbortController();

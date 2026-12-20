@@ -27,7 +27,7 @@ import {
 } from "chat";
 
 import { PhotonClient } from "./client";
-import { NAME } from "./constants";
+import { DEDUPE_TTL_MS, NAME } from "./constants";
 import { readContent, toTextContent } from "./content";
 import { listenForEvents } from "./gateway";
 import {
@@ -534,14 +534,48 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       );
       return;
     }
-    traceInbound(raw, options, (tracedOptions) =>
-      this.chat?.processMessage(
-        this,
-        threadId,
-        () => toChatMessage(this.client, raw, threadId, parts),
-        tracedOptions
-      )
+    this.processOnce(
+      raw,
+      threadId,
+      () => toChatMessage(this.client, raw, threadId, parts),
+      options
     );
+  }
+
+  // Claims the Message before tracing it, so a redelivery records no second process span.
+  private processOnce(
+    raw: PhotonMessage,
+    threadId: string,
+    message: () => Promise<Message>,
+    options?: WebhookOptions
+  ): void {
+    const { chat } = this;
+    if (!chat) {
+      return;
+    }
+    const run = async () => {
+      try {
+        // shortcut: a custom ChatConfig.dedupeTtlMs is not read, upgrade if the Chat SDK exposes it.
+        const first = await chat
+          .getState()
+          .setIfNotExists(`${NAME}:dedupe:${raw.id}`, true, DEDUPE_TTL_MS);
+        if (first) {
+          await traceInbound(raw, options, (tracedOptions) =>
+            chat.processMessage(this, threadId, message, {
+              ...tracedOptions,
+              deduplicate: false,
+            })
+          );
+        }
+      } catch (error) {
+        this.logger?.error("Photon message dedupe failed", {
+          messageId: raw.id,
+          error,
+        });
+      }
+    };
+    const task = run();
+    options?.waitUntil?.(task);
   }
 
   // Where Photon still sends an edit or a deletion as message.received content,
