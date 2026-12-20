@@ -553,29 +553,35 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     if (!chat) {
       return;
     }
+    // shortcut: reads the Chat SDK's private dedupeTtlMs (a test pins it), switch to a public accessor once the SDK has one.
+    const ttlMs =
+      (chat as { _dedupeTtlMs?: number })._dedupeTtlMs ?? DEDUPE_TTL_MS;
     const run = async () => {
+      // The SDK's own dedupe key, so versions before and after this one share claims.
+      const first = await chat
+        .getState()
+        .setIfNotExists(`dedupe:${NAME}:${raw.id}`, true, ttlMs);
+      if (first) {
+        await traceInbound(raw, options, (tracedOptions) =>
+          chat.processMessage(this, threadId, message, {
+            ...tracedOptions,
+            deduplicate: false,
+          })
+        );
+      }
+    };
+    const task = run();
+    const tracked = (async () => {
       try {
-        // shortcut: a custom ChatConfig.dedupeTtlMs is not read, upgrade if the Chat SDK exposes it.
-        const first = await chat
-          .getState()
-          .setIfNotExists(`${NAME}:dedupe:${raw.id}`, true, DEDUPE_TTL_MS);
-        if (first) {
-          await traceInbound(raw, options, (tracedOptions) =>
-            chat.processMessage(this, threadId, message, {
-              ...tracedOptions,
-              deduplicate: false,
-            })
-          );
-        }
+        await task;
       } catch (error) {
         this.logger?.error("Photon message dedupe failed", {
           messageId: raw.id,
           error,
         });
       }
-    };
-    const task = run();
-    options?.waitUntil?.(task);
+    })();
+    options?.waitUntil?.(options.propagateHandlerErrors ? task : tracked);
   }
 
   // Where Photon still sends an edit or a deletion as message.received content,
