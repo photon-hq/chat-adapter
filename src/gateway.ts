@@ -1,9 +1,15 @@
+import {
+  ApiVersionRetiredError,
+  EventDecodeError,
+  readEventEnvelope,
+} from "@photon-ai/api";
 import type { Logger, StateAdapter } from "chat";
 import { io } from "socket.io-client";
 import type { Socket } from "socket.io-client";
 
 import type { PhotonApiOptions } from "./client";
-import { API_VERSION, NAME } from "./constants";
+import { NAME } from "./constants";
+import { parseWebhookEnvelope } from "./sdk";
 import type { PhotonEvent } from "./types";
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000;
@@ -11,11 +17,13 @@ const SUBSCRIBE_TIMEOUT_MS = 10_000;
 interface DeliveryError {
   code: string;
   fatal: boolean;
+  reason?: string;
+  supportedVersions?: string[];
   message: string;
 }
 
 interface ServerEvents {
-  delivery: (event: PhotonEvent, metadata: { seq: number }) => void;
+  delivery: (event: unknown, metadata: { seq: number }) => void;
   delivery_error: (error: DeliveryError) => void;
 }
 
@@ -24,7 +32,7 @@ interface ClientEvents {
     input: { apiVersion: string; startSeq: number },
     ack: (
       result:
-        | { ok: true; startSeq?: number }
+        | { ok: true; apiVersion: string; startSeq?: number }
         | { error: DeliveryError; ok: false }
     ) => void
   ) => void;
@@ -46,6 +54,7 @@ export interface GatewayOptions extends PhotonApiOptions {
  */
 export async function listenForEvents({
   apiKey,
+  apiVersion,
   baseUrl,
   projectId,
   abortSignal,
@@ -67,6 +76,24 @@ export async function listenForEvents({
     stop = resolve;
   });
 
+  let failure: Error | undefined;
+  const fail = (error: Error) => {
+    failure ??= error;
+    stop();
+  };
+  const rejectRetiredDate = (error: DeliveryError) => {
+    if (error.reason !== "api_version_retired") {
+      return false;
+    }
+    fail(
+      new ApiVersionRetiredError(error.message, {
+        origin: { kind: "websocket" },
+        requested: apiVersion,
+        supportedVersions: error.supportedVersions ?? [],
+      })
+    );
+    return true;
+  };
   const saveCursor = async (seq: number) => {
     if (seq <= cursor) {
       return;
@@ -103,7 +130,7 @@ export async function listenForEvents({
       .timeout(SUBSCRIBE_TIMEOUT_MS)
       .emit(
         "subscribe",
-        { startSeq: cursor, apiVersion: API_VERSION },
+        { startSeq: cursor, apiVersion },
         (timedOut, result) => {
           if (!isCurrentConnection(connectionId)) {
             return;
@@ -114,6 +141,19 @@ export async function listenForEvents({
             return;
           }
           if (result.ok) {
+            if (result.apiVersion !== apiVersion) {
+              fail(
+                new EventDecodeError(
+                  {
+                    kind: "versionMismatch",
+                    expected: apiVersion,
+                    actual: result.apiVersion,
+                  },
+                  `Expected subscription API version ${apiVersion}, received ${result.apiVersion}`
+                )
+              );
+              return;
+            }
             const { startSeq } = result;
             if (
               startSeq !== undefined &&
@@ -122,6 +162,9 @@ export async function listenForEvents({
             ) {
               enqueue(() => seedCursor(startSeq));
             }
+            return;
+          }
+          if (rejectRetiredDate(result.error)) {
             return;
           }
           logger?.error("Photon websocket subscription rejected", {
@@ -138,15 +181,20 @@ export async function listenForEvents({
     const connectionId = socket.id;
     enqueue(() => subscribe(connectionId));
   });
-  const deliver = async (event: PhotonEvent, seq: number) => {
-    if (seq <= cursor) {
+  const deliver = async (raw: unknown, seq: number) => {
+    if (failure || seq <= cursor) {
       return;
     }
     // An event that fails is logged and skipped, so one bad payload can't stall the stream.
     try {
+      const event = parseWebhookEnvelope(readEventEnvelope(raw));
       onEvent(event);
       await saveCursor(seq);
     } catch (error) {
+      if (error instanceof EventDecodeError) {
+        fail(error);
+        return;
+      }
       logger?.error("Photon websocket event failed", {
         seq,
         error: String(error),
@@ -157,6 +205,9 @@ export async function listenForEvents({
     enqueue(() => deliver(event, seq));
   });
   socket.on("delivery_error", (error) => {
+    if (rejectRetiredDate(error)) {
+      return;
+    }
     logger?.warn("Photon websocket delivery error", { ...error });
   });
   socket.on("connect_error", (error) => {
@@ -193,4 +244,7 @@ export async function listenForEvents({
   abortSignal?.removeEventListener("abort", stop);
   socket.disconnect();
   await queue;
+  if (failure) {
+    throw failure;
+  }
 }

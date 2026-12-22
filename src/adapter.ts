@@ -3,7 +3,11 @@ import {
   extractFiles,
   ValidationError,
 } from "@chat-adapter/shared";
-import type { SendContent } from "@photon-ai/api/2026-07-01";
+import {
+  ApiVersionError,
+  EventDecodeError,
+  WebhookVerificationError,
+} from "@photon-ai/api";
 import type {
   Adapter,
   AdapterPostableMessage,
@@ -36,6 +40,8 @@ import {
   toAuthor,
   toChatMessage,
 } from "./message";
+import { API_VERSION, parseWebhook } from "./sdk";
+import type { SendContent } from "./sdk";
 import { traceInbound, traceOutbound } from "./telemetry";
 import type {
   PhotonAdapterConfig,
@@ -48,12 +54,16 @@ import type {
 } from "./types";
 import { verifyWebhookSignature } from "./webhook";
 
+function isMessageEvent(event: PhotonEvent) {
+  return (
+    !event.unknown &&
+    (event.type === "message.received" ||
+      event.type === "message.updated" ||
+      event.type === "message.deleted")
+  );
+}
+
 const DEFAULT_BASE_URL = "https://api.photon.codes";
-const MESSAGE_EVENTS = new Set([
-  "message.received",
-  "message.updated",
-  "message.deleted",
-]);
 const TRAILING_SLASHES = /\/+$/u;
 
 export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
@@ -66,7 +76,13 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   private logger?: Logger;
   private readonly webhookSecret?: string;
 
-  constructor(config: PhotonAdapterConfig = {}) {
+  constructor(config: PhotonAdapterConfig) {
+    if (config?.apiVersion !== API_VERSION) {
+      throw new ValidationError(
+        NAME,
+        `Set apiVersion to the supported date ${API_VERSION}`
+      );
+    }
     const projectId = config.projectId ?? process.env.PHOTON_PROJECT_ID;
     const apiKey = config.apiKey ?? process.env.PHOTON_API_KEY;
     if (!(projectId && apiKey)) {
@@ -95,6 +111,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     }
 
     this.client = new PhotonClient({
+      apiVersion: config.apiVersion,
       projectId,
       apiKey,
       baseUrl: (
@@ -161,25 +178,21 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     }
 
     const body = new Uint8Array(await request.arrayBuffer());
-    const webhookId = verifyWebhookSignature(
-      body,
-      request.headers,
-      this.webhookSecret
-    );
-    if (!webhookId) {
-      return new Response("Invalid webhook signature", { status: 401 });
-    }
-
     let event: PhotonEvent;
     try {
-      event = JSON.parse(new TextDecoder().decode(body));
-    } catch {
-      return new Response("Invalid JSON body", { status: 400 });
-    }
-    if (event.id !== webhookId) {
-      return new Response("Signed webhook ID does not match the event", {
-        status: 401,
+      event = parseWebhook(body, request.headers, {
+        secret: this.webhookSecret,
       });
+    } catch (error) {
+      if (error instanceof WebhookVerificationError) {
+        return new Response("Invalid webhook signature or event ID", {
+          status: 401,
+        });
+      }
+      if (error instanceof EventDecodeError) {
+        return new Response(error.message, { status: 400 });
+      }
+      throw error;
     }
 
     this.routeEvent(event, options);
@@ -214,7 +227,14 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
       } catch (error) {
         this.logger?.error("Photon websocket listener failed", {
           error: String(error),
+          ...(error instanceof ApiVersionError && {
+            requested: error.requested,
+            supportedVersions: error.supportedVersions,
+          }),
         });
+        if (options.waitUntil) {
+          throw error;
+        }
       }
     };
     const listener = listen();
@@ -452,11 +472,11 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
    * Messages, are ignored.
    */
   private routeEvent(event: PhotonEvent, options?: WebhookOptions): void {
-    const raw = event.data?.object;
-    if (
-      !(raw && MESSAGE_EVENTS.has(event.type as string)) ||
-      raw.status !== "received"
-    ) {
+    if (!isMessageEvent(event)) {
+      return;
+    }
+    const raw = event.data.object;
+    if (raw.status !== "received") {
       return;
     }
     const threadId = this.threadIdOf(raw);
@@ -471,7 +491,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     // A removed reaction is the deletion of the reaction's own Message.
     if (parentMessageId && content.type === "reaction") {
       // An image reaction has no emoji to name it by, so it is not routed.
-      if (typeof content.reaction !== "string") {
+      if (!("reaction" in content) || typeof content.reaction !== "string") {
         return;
       }
       this.chat?.processReaction(
@@ -720,7 +740,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
 }
 
 export function createPhotonAdapter(
-  config: PhotonAdapterConfig = {}
+  config: PhotonAdapterConfig
 ): PhotonAdapter {
   return new PhotonAdapter(config);
 }

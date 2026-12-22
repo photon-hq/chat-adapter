@@ -14,6 +14,8 @@ The examples keep Chat SDK's state in Redis: `createRedisState()` reads `REDIS_U
 
 ## Usage
 
+Choose an API date explicitly. This release supports `2026-07-01`. Pass it as `apiVersion` and select the same date for the project's webhook destination. HTTP calls and websocket subscriptions use that date. A verified webhook with another date returns HTTP 400 with the expected and received dates. A stream mismatch stops the listener without checkpointing the event. If Photon retires the date, the SDK's `ApiVersionRetiredError` carries `supportedVersions`.
+
 ```ts
 import { createRedisState } from "@chat-adapter/state-redis";
 import { createPhotonAdapter } from "@photon-ai/chat-adapter";
@@ -21,7 +23,7 @@ import { Chat } from "chat";
 
 export const bot = new Chat({
   userName: "mybot",
-  adapters: { photon: createPhotonAdapter() },
+  adapters: { photon: createPhotonAdapter({ apiVersion: "2026-07-01" }) },
   state: createRedisState(),
 });
 

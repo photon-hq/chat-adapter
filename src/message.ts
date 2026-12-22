@@ -1,4 +1,3 @@
-import type { Attachment as PhotonAttachment } from "@photon-ai/api/2026-07-01";
 import type { Attachment, Author } from "chat";
 import {
   Message,
@@ -12,6 +11,7 @@ import {
 import type { PhotonClient } from "./client";
 import type { ContentParts } from "./content";
 import { attachmentType } from "./content";
+import type { Attachment as PhotonAttachment } from "./sdk";
 import type { PhotonMessage } from "./types";
 
 /** Builds a Chat SDK Message, looking up each attachment's name, type, and size. */

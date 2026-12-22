@@ -4,7 +4,7 @@ import { Chat } from "chat";
 
 const bot = new Chat({
   userName: "echo",
-  adapters: { photon: createPhotonAdapter() },
+  adapters: { photon: createPhotonAdapter({ apiVersion: "2026-07-01" }) },
   state: createMemoryState(),
 });
 

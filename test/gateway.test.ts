@@ -31,6 +31,7 @@ async function listen(
 ): Promise<void> {
   await state.connect();
   return listenForEvents({
+    apiVersion: "2026-07-01",
     apiKey: "pho_sk_test",
     baseUrl,
     projectId: PROJECT,
@@ -85,7 +86,7 @@ describe(listenForEvents, () => {
     const baseUrl = await serve((server) =>
       server.on("connection", (socket) =>
         socket.on("subscribe", (_input, ack) => {
-          ack({ ok: true });
+          ack({ ok: true, apiVersion: "2026-07-01" });
           socket.disconnect(true);
         })
       )
@@ -101,7 +102,11 @@ describe(listenForEvents, () => {
       server.on("connection", (socket) => {
         socket.on("subscribe", (input, ack) => {
           subscriptions.push(input);
-          ack({ ok: true, startSeq: connection === 0 ? 17 : 0 });
+          ack({
+            ok: true,
+            apiVersion: "2026-07-01",
+            startSeq: connection === 0 ? 17 : 0,
+          });
           const firstConnection = connection === 0;
           connection += 1;
           if (firstConnection) {
@@ -157,7 +162,11 @@ describe(listenForEvents, () => {
         }
         socket.on("subscribe", (input, ack) => {
           subscriptions.push(input);
-          ack({ ok: true, startSeq: firstConnection ? 17 : 0 });
+          ack({
+            ok: true,
+            apiVersion: "2026-07-01",
+            startSeq: firstConnection ? 17 : 0,
+          });
           if (firstConnection) {
             setTimeout(() => socket.conn.close(), 0);
           } else {
@@ -190,9 +199,17 @@ describe(listenForEvents, () => {
     const baseUrl = await serve((server) => {
       server.on("connection", (socket) => {
         socket.on("subscribe", (_input, ack) => {
-          ack({ ok: true, startSeq: 0 });
-          socket.emit("delivery", {}, { seq: 7 });
-          socket.emit("delivery", {}, { seq: 9 });
+          ack({ ok: true, apiVersion: "2026-07-01", startSeq: 0 });
+          socket.emit(
+            "delivery",
+            { id: "evt", type: "test.event", apiVersion: "2026-07-01" },
+            { seq: 7 }
+          );
+          socket.emit(
+            "delivery",
+            { id: "evt", type: "test.event", apiVersion: "2026-07-01" },
+            { seq: 9 }
+          );
           setTimeout(() => socket.disconnect(true), 0);
         });
       });

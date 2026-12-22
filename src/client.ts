@@ -1,15 +1,17 @@
 import { AdapterError } from "@chat-adapter/shared";
-import { ApiError, ApiVersionError } from "@photon-ai/api";
-import { Photon } from "@photon-ai/api/2026-07-01";
-import type { Attachment } from "@photon-ai/api/2026-07-01";
+import { ApiError } from "@photon-ai/api";
 import type { FileUpload } from "chat";
 import { NotImplementedError } from "chat";
 import { lookup } from "mime-types";
 
 import { NAME } from "./constants";
+import { Photon } from "./sdk";
+import type { Attachment } from "./sdk";
+import type { PhotonAdapterConfig } from "./types";
 
 export interface PhotonApiOptions {
   apiKey: string;
+  apiVersion: PhotonAdapterConfig["apiVersion"];
   /** API origin, without a trailing slash. */
   baseUrl: string;
   projectId: string;
@@ -44,17 +46,15 @@ export class PhotonClient {
         await run(this.photon.projects, this.options.projectId)
       ) as T;
     } catch (error) {
-      // The SDK raises a rejected API date as an ApiVersionError caused by the API's answer.
-      const failure = error instanceof ApiVersionError ? error.cause : error;
-      if (!(failure instanceof ApiError)) {
+      if (!(error instanceof ApiError)) {
         throw error;
       }
-      const problem = (failure.body ?? {}) as {
+      const problem = (error.body ?? {}) as {
         code?: string;
         detail?: string;
         title?: string;
       };
-      const detail = problem.detail ?? problem.title ?? failure.message;
+      const detail = problem.detail ?? problem.title ?? error.message;
       if (
         problem.code === "UNSUPPORTED_CONTENT" ||
         problem.code === "OPERATION_UNAVAILABLE"
@@ -62,7 +62,7 @@ export class PhotonClient {
         throw new NotImplementedError(`${feature}: ${detail}`, feature);
       }
       throw new AdapterError(
-        `${feature} failed with ${failure.status}${problem.code ? ` ${problem.code}` : ""}: ${detail}`,
+        `${feature} failed with ${error.status}${problem.code ? ` ${problem.code}` : ""}: ${detail}`,
         NAME,
         problem.code
       );
