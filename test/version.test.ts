@@ -7,9 +7,9 @@ import { createMemoryState } from "@chat-adapter/state-memory";
 import { Server } from "socket.io";
 import { describe, expect, it } from "vitest";
 
-import { API_VERSION } from "../src/constants";
 import { listenForEvents } from "../src/gateway";
 import { createPhotonAdapter } from "../src/index";
+import { API_VERSION } from "../src/sdk";
 
 const PROJECT = "pho_prj_00000000000000000000000001";
 const PROJECT_PATH = `/v1/projects/${PROJECT}`;
@@ -41,7 +41,7 @@ describe(createPhotonAdapter, () => {
           versions: socket.request.headersDistinct["photon-version"] ?? [],
           input,
         });
-        ack({ ok: true });
+        ack({ ok: true, apiVersion: "2026-07-01" });
         controller.abort();
       });
     });

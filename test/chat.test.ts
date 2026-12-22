@@ -33,23 +33,35 @@ function messageEvent(n: number, text: string) {
         status: "received",
         space: {
           id: SPACE,
+          projectId: PROJECT,
+          details: {},
+          metadata: {},
           kind: "direct",
           platform: "sms",
           participantIds: [AGENT, PEER],
         },
         sentBy: {
           id: PEER,
+          projectId: PROJECT,
+          details: {},
+          metadata: {},
           handle: "+12025550102",
           kind: "contact",
           platform: "sms",
         },
         receivedBy: {
           id: AGENT,
+          projectId: PROJECT,
+          details: {},
+          metadata: {},
           handle: "+12025550101",
           kind: "agent",
           platform: "sms",
         },
         content: { type: "text", format: "plain", text },
+        updatedAt: "2026-11-04T10:00:01.000Z",
+        deletedAt: null,
+        metadata: {},
         createdAt: "2026-11-04T10:00:01.000Z",
         timestamps: { receivedAt: "2026-11-04T10:00:00.000Z" },
       },
@@ -287,7 +299,7 @@ describe("Photon in a Chat instance", () => {
     io.on("connection", (socket) => {
       socket.on("subscribe", (input, ack) => {
         const connection = subscriptions.push(input) - 1;
-        ack({ ok: true });
+        ack({ ok: true, apiVersion: "2026-07-01" });
         for (const [seq, event] of deliveries[connection] ?? []) {
           socket.emit("delivery", event, { seq, replyExpected: false });
         }

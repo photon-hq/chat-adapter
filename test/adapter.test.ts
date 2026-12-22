@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { AdapterError } from "@chat-adapter/shared";
+import { ApiVersionRetiredError } from "@photon-ai/api";
 import type { ChatInstance, Message, WebhookOptions } from "chat";
 import {
   ConsoleLogger,
@@ -806,7 +806,7 @@ describe("sending", () => {
     ).rejects.toBeInstanceOf(NotImplementedError);
   });
 
-  it("raises an AdapterError when Photon has retired the API date", async () => {
+  it("preserves the SDK error and supported dates when Photon retires the API date", async () => {
     const adapter = await setup();
     fetchMock.mockResolvedValueOnce(
       json(
@@ -822,11 +822,11 @@ describe("sending", () => {
       )
     );
     const failure = adapter.fetchThread(THREAD);
-    await expect(failure).rejects.toBeInstanceOf(AdapterError);
+    await expect(failure).rejects.toBeInstanceOf(ApiVersionRetiredError);
     await expect(failure).rejects.toMatchObject({
       code: "RETIRED_API_VERSION",
-      message:
-        "fetchThread failed with 410 RETIRED_API_VERSION: API version 2026-07-01 is retired",
+      requested: "2026-07-01",
+      supportedVersions: ["2027-01-01"],
     });
   });
 

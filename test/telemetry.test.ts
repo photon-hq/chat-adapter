@@ -27,23 +27,51 @@ const OUTBOUND_ID = "pho_msg_9";
 const THREAD = `photon:${SPACE}:${AGENT}:direct`;
 const KEY = Buffer.alloc(32, 9);
 
+const snapshot = { projectId: PROJECT, details: {}, metadata: {} };
+const sender = {
+  ...snapshot,
+  id: PEER,
+  handle: "+12025550102",
+  kind: "contact",
+  platform: "sms",
+};
 const inboundEvent = (
   overrides: Partial<PhotonMessage> = {},
   type = "message.received"
 ) => ({
   id: `pho_evt_${overrides.id ?? INBOUND_ID}`,
   type,
+  apiVersion: "2026-07-01",
+  source: "sms.photon",
+  timestamp: "2026-11-04T10:00:01.000Z",
   data: {
+    projectId: PROJECT,
     object: {
       id: INBOUND_ID,
+      projectId: PROJECT,
       platform: "sms",
       status: "received",
-      space: { id: SPACE, kind: "direct", platform: "sms", participantIds: [] },
-      sentBy: { id: PEER, kind: "contact", platform: "sms" },
-      receivedBy: { id: AGENT, kind: "agent", platform: "sms" },
+      space: {
+        ...snapshot,
+        id: SPACE,
+        kind: "direct",
+        platform: "sms",
+        participantIds: [],
+      },
+      sentBy: sender,
+      receivedBy: {
+        ...snapshot,
+        id: AGENT,
+        handle: "+12025550101",
+        kind: "agent",
+        platform: "sms",
+      },
       content: { type: "text", format: "plain", text: "ping" },
       createdAt: "2026-11-04T10:00:01.000Z",
-      timestamps: {},
+      updatedAt: "2026-11-04T10:00:01.000Z",
+      metadata: {},
+      deletedAt: null,
+      timestamps: { receivedAt: "2026-11-04T10:00:00.000Z" },
       ...overrides,
     },
   },
@@ -337,7 +365,7 @@ describe("OpenTelemetry instrumentation", () => {
     });
     io.on("connection", (s) =>
       s.on("subscribe", (_in, ack) => {
-        ack({ ok: true });
+        ack({ ok: true, apiVersion: "2026-07-01" });
         s.emit("delivery", inboundEvent(), { seq: 1 });
       })
     );
@@ -390,7 +418,7 @@ describe("OpenTelemetry instrumentation", () => {
     });
     io.on("connection", (s) =>
       s.on("subscribe", (_in, ack) => {
-        ack({ ok: true });
+        ack({ ok: true, apiVersion: "2026-07-01" });
         s.emit("delivery", inboundEvent(), { seq: 1 });
         s.emit("delivery", inboundEvent(), { seq: 2 });
       })
@@ -506,11 +534,11 @@ describe("OpenTelemetry instrumentation", () => {
 
     await deliver(chat, {
       id: "pho_msg_agent",
-      sentBy: { id: PEER, kind: "agent", platform: "sms" },
+      sentBy: { ...sender, kind: "agent" },
     });
     await deliver(chat, {
       id: "pho_msg_empty",
-      sentBy: { id: "", kind: "contact", platform: "sms" },
+      sentBy: { ...sender, id: "" },
     });
 
     expect(

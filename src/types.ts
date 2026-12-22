@@ -61,8 +61,4 @@ export interface PhotonMessage {
 }
 
 /** A Photon event envelope, as webhooks and the websocket deliver it. */
-export interface PhotonEvent {
-  data?: { object?: PhotonMessage };
-  id?: string;
-  type?: string;
-}
+export type { Event as PhotonEvent } from "./sdk";

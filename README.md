@@ -14,6 +14,8 @@ The examples keep Chat SDK's state in Redis: `createRedisState()` reads `REDIS_U
 
 ## Usage
 
+This adapter release uses Photon API `2026-07-01` for HTTP requests, websocket subscriptions and incoming events. Set your webhook destination to `2026-07-01`. To change dates, upgrade to an adapter release for the new date and update the destination to match.
+
 ```ts
 import { createRedisState } from "@chat-adapter/state-redis";
 import { createPhotonAdapter } from "@photon-ai/chat-adapter";
@@ -110,7 +112,7 @@ Overlapping listeners are fine: Chat SDK drops a message it has already handled.
 
 Options passed to `createPhotonAdapter` take precedence over the environment.
 
-The adapter pins the Photon API date it was built for; upgrade the adapter to move to a newer date.
+A signed webhook with a different API date returns HTTP 400 with the expected and received dates. A websocket date mismatch stops the listener before it saves the event's cursor. If Photon retires the date, the SDK's `ApiVersionRetiredError` lists the available dates in `supportedVersions`.
 
 ## Example
 
