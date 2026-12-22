@@ -128,7 +128,6 @@ function createBot(baseUrl?: string) {
     userName: "photon",
     adapters: {
       photon: createPhotonAdapter({
-        apiVersion: "2026-07-01",
         projectId: PROJECT,
         apiKey: "pho_sk_test",
         webhookSecret: `whsec_${KEY.toString("base64")}`,

@@ -31,7 +31,6 @@ async function listen(
 ): Promise<void> {
   await state.connect();
   return listenForEvents({
-    apiVersion: "2026-07-01",
     apiKey: "pho_sk_test",
     baseUrl,
     projectId: PROJECT,

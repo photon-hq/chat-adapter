@@ -1,14 +1,10 @@
 import type { Logger } from "chat";
 
-import type { API_VERSION } from "./sdk";
-
 export interface PhotonAdapterConfig {
   /** Agent User (`pho_usr_...`) that `openDM` starts conversations from. Defaults to `PHOTON_AGENT_USER_ID`. */
   agentUserId?: string;
   /** Project API key (`pho_sk_...`). Defaults to `PHOTON_API_KEY`. */
   apiKey?: string;
-  /** Required SDK date. Set the webhook destination to the same date. */
-  apiVersion: typeof API_VERSION;
   /** Photon API origin. Defaults to `PHOTON_API_URL`, then https://api.photon.codes. */
   baseUrl?: string;
   logger?: Logger;

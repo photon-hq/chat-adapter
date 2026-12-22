@@ -50,11 +50,10 @@ describe(createPhotonAdapter, () => {
 
     try {
       const config = {
-        apiVersion: API_VERSION,
         apiKey: "pho_sk_test",
         baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
         projectId: PROJECT,
-      } as const;
+      };
       const adapter = createPhotonAdapter(config);
       const thread = adapter.encodeThreadId({
         spaceId: "space",

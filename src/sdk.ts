@@ -1,4 +1,4 @@
-// The configuration type, HTTP client and both event readers must move together.
+// The HTTP client, subscription date and both event readers come from one SDK entry point.
 export {
   API_VERSION,
   type Attachment,

@@ -125,7 +125,7 @@ let processReaction: Mock<ChatInstance["processReaction"]>;
 let processMessageUpdated: Mock<ChatInstance["processMessageUpdated"]>;
 let processMessageDeleted: Mock<ChatInstance["processMessageDeleted"]>;
 
-async function setup(config: Partial<PhotonAdapterConfig> = {}) {
+async function setup(config: PhotonAdapterConfig = {}) {
   fetchMock = vi.fn<typeof fetch>();
   requestBodies = [];
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -133,7 +133,6 @@ async function setup(config: Partial<PhotonAdapterConfig> = {}) {
     return fetchMock(request);
   });
   const adapter = createPhotonAdapter({
-    apiVersion: "2026-07-01",
     projectId: PROJECT,
     apiKey: "pho_sk_test",
     webhookSecret: SECRET,

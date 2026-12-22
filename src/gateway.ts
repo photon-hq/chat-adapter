@@ -9,7 +9,7 @@ import type { Socket } from "socket.io-client";
 
 import type { PhotonApiOptions } from "./client";
 import { NAME } from "./constants";
-import { parseWebhookEnvelope } from "./sdk";
+import { API_VERSION, parseWebhookEnvelope } from "./sdk";
 import type { PhotonEvent } from "./types";
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000;
@@ -54,7 +54,6 @@ export interface GatewayOptions extends PhotonApiOptions {
  */
 export async function listenForEvents({
   apiKey,
-  apiVersion,
   baseUrl,
   projectId,
   abortSignal,
@@ -88,7 +87,7 @@ export async function listenForEvents({
     fail(
       new ApiVersionRetiredError(error.message, {
         origin: { kind: "websocket" },
-        requested: apiVersion,
+        requested: API_VERSION,
         supportedVersions: error.supportedVersions ?? [],
       })
     );
@@ -130,7 +129,7 @@ export async function listenForEvents({
       .timeout(SUBSCRIBE_TIMEOUT_MS)
       .emit(
         "subscribe",
-        { startSeq: cursor, apiVersion },
+        { startSeq: cursor, apiVersion: API_VERSION },
         (timedOut, result) => {
           if (!isCurrentConnection(connectionId)) {
             return;
@@ -141,15 +140,15 @@ export async function listenForEvents({
             return;
           }
           if (result.ok) {
-            if (result.apiVersion !== apiVersion) {
+            if (result.apiVersion !== API_VERSION) {
               fail(
                 new EventDecodeError(
                   {
                     kind: "versionMismatch",
-                    expected: apiVersion,
+                    expected: API_VERSION,
                     actual: result.apiVersion,
                   },
-                  `Expected subscription API version ${apiVersion}, received ${result.apiVersion}`
+                  `Expected subscription API version ${API_VERSION}, received ${result.apiVersion}`
                 )
               );
               return;
@@ -185,7 +184,7 @@ export async function listenForEvents({
     if (failure || seq <= cursor) {
       return;
     }
-    // An event that fails is logged and skipped, so one bad payload can't stall the stream.
+    // A decode failure stops the listener before the cursor moves; any other failure is logged and skipped.
     try {
       const event = parseWebhookEnvelope(readEventEnvelope(raw));
       onEvent(event);

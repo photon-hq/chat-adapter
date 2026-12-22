@@ -7,11 +7,9 @@ import { lookup } from "mime-types";
 import { NAME } from "./constants";
 import { Photon } from "./sdk";
 import type { Attachment } from "./sdk";
-import type { PhotonAdapterConfig } from "./types";
 
 export interface PhotonApiOptions {
   apiKey: string;
-  apiVersion: PhotonAdapterConfig["apiVersion"];
   /** API origin, without a trailing slash. */
   baseUrl: string;
   projectId: string;

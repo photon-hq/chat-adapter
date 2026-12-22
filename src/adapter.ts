@@ -40,7 +40,7 @@ import {
   toAuthor,
   toChatMessage,
 } from "./message";
-import { API_VERSION, parseWebhook } from "./sdk";
+import { parseWebhook } from "./sdk";
 import type { SendContent } from "./sdk";
 import { traceInbound, traceOutbound } from "./telemetry";
 import type {
@@ -76,13 +76,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
   private logger?: Logger;
   private readonly webhookSecret?: string;
 
-  constructor(config: PhotonAdapterConfig) {
-    if (config?.apiVersion !== API_VERSION) {
-      throw new ValidationError(
-        NAME,
-        `Set apiVersion to the supported date ${API_VERSION}`
-      );
-    }
+  constructor(config: PhotonAdapterConfig = {}) {
     const projectId = config.projectId ?? process.env.PHOTON_PROJECT_ID;
     const apiKey = config.apiKey ?? process.env.PHOTON_API_KEY;
     if (!(projectId && apiKey)) {
@@ -111,7 +105,6 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
     }
 
     this.client = new PhotonClient({
-      apiVersion: config.apiVersion,
       projectId,
       apiKey,
       baseUrl: (
@@ -740,7 +733,7 @@ export class PhotonAdapter implements Adapter<PhotonThreadId, PhotonMessage> {
 }
 
 export function createPhotonAdapter(
-  config: PhotonAdapterConfig
+  config: PhotonAdapterConfig = {}
 ): PhotonAdapter {
   return new PhotonAdapter(config);
 }

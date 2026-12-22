@@ -97,7 +97,6 @@ function signedWebhook(overrides?: Partial<PhotonMessage>, type?: string) {
 
 function createBot(baseUrl?: string, dedupeTtlMs?: number) {
   const adapter = createPhotonAdapter({
-    apiVersion: "2026-07-01",
     projectId: PROJECT,
     apiKey: "pho_sk_test",
     webhookSecret: `whsec_${KEY.toString("base64")}`,
